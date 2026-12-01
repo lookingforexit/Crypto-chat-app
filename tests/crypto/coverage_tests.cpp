@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include <tuple>
 #include "rc6.hpp"
+#include "camellia.hpp"
 #include "modes.hpp"
 #include "padding.hpp"
 #include "context.hpp"
@@ -48,7 +49,7 @@ void Add(Bytes& value, const Bytes& increment) {
         carry = sum >> 8;
     }
 }
-Bytes Reference(crypto::cipher::RC6& cipher, const Bytes& plain, CM mode, Bytes iv) {
+Bytes Reference(crypto::cipher::SymmetricCipher& cipher, const Bytes& plain, CM mode, Bytes iv) {
     Bytes padded = plain;
     const auto n = 16 - padded.size() % 16;
     padded.insert(padded.end(), n, static_cast<std::byte>(n));
@@ -104,10 +105,11 @@ void Padding(int id, std::size_t size, std::size_t block) {
         Throws<std::invalid_argument>([&]{ (void)crypto::padding::RemovePadding(invalid, block, mode); });
     }
 }
+template<class Cipher = crypto::cipher::RC6>
 void Modes(int id, std::size_t size, int padding_id, std::size_t key_size) {
     const auto mode = static_cast<CM>(id);
     const auto padding = static_cast<PM>(padding_id);
-    crypto::cipher::RC6 cipher; cipher.SetKey(Data(key_size));
+    Cipher cipher; cipher.SetKey(Data(key_size));
     Bytes iv = mode == CM::ECB ? Bytes{} : Bytes(16, std::byte{255});
     auto strategy = crypto::modes::MakeCipherModeStrategy(mode, iv);
     const auto original = Data(size);
@@ -128,32 +130,34 @@ void Modes(int id, std::size_t size, int padding_id, std::size_t key_size) {
         }
     }
 }
+template<class Cipher = crypto::cipher::RC6>
 Context MakeContext(CM mode = CM::CBC) {
-    return Context(std::make_unique<crypto::cipher::RC6>(), Data(16), mode, PM::PKCS7,
+    return Context(std::make_unique<Cipher>(), Data(16), mode, PM::PKCS7,
                    mode == CM::ECB ? Bytes{} : Data(16, 7));
 }
+template<class Cipher = crypto::cipher::RC6>
 void ContextTests() {
     const auto original = Data(8193);
     std::future<Bytes> task;
     {
-        auto context = MakeContext();
+        auto context = MakeContext<Cipher>();
         auto input = original;
         task = context.EncryptAsync(input);
         std::fill(input.begin(), input.end(), std::byte{0});
     }
     auto encrypted = task.get();
-    auto context = MakeContext();
+    auto context = MakeContext<Cipher>();
     Check(context.DecryptAsync(encrypted).get() == original, "lifetime or input ownership");
     auto running = context.EncryptAsync(original);
     auto moved = std::move(context);
     Check(running.get() == encrypted, "move while running");
     Throws<std::logic_error>([&]{ (void)context.EncryptAsync(original); });
     Throws<std::logic_error>([&]{ (void)context.DecryptAsync(encrypted); });
-    auto target = MakeContext(CM::CTR);
+    auto target = MakeContext<Cipher>(CM::CTR);
     auto old_task = target.EncryptAsync(original);
     target = std::move(moved);
     Check(target.DecryptAsync(encrypted).get() == original, "move assignment");
-    auto ctr = MakeContext(CM::CTR);
+    auto ctr = MakeContext<Cipher>(CM::CTR);
     Check(ctr.DecryptAsync(old_task.get()).get() == original, "assignment destroyed running impl");
     auto failure = target.DecryptAsync(Bytes(15));
     Throws<std::invalid_argument>([&]{ (void)failure.get(); });
@@ -209,6 +213,19 @@ INSTANTIATE_TEST_SUITE_P(AllParameters, ModeCoverage, testing::Combine(
     testing::Values(0, 1, 15, 16, 17, 31, 32, 33, 4096, 4112, 65537),
     testing::Values(16, 24, 32)
 ));
+class CamelliaModeCoverage : public testing::TestWithParam<std::tuple<int, int, int, int>> {};
+TEST_P(CamelliaModeCoverage, ReferenceRestoreAndValidation) {
+    const auto [mode, padding, size, key] = GetParam();
+    Modes<crypto::cipher::Camellia>(mode, size, padding, key);
+}
+INSTANTIATE_TEST_SUITE_P(AllParameters, CamelliaModeCoverage, testing::Combine(
+    testing::Range(0, 7), testing::Values(1, 2, 3),
+    testing::Values(0, 1, 15, 16, 17, 31, 32, 33, 4096, 4112, 65537),
+    testing::Values(16, 24, 32)
+));
+TEST(CamelliaContext, LifetimeMovesConcurrencyAndExceptions) {
+    ContextTests<crypto::cipher::Camellia>();
+}
 TEST(Context, LifetimeMovesConcurrencyAndExceptions) { ContextTests(); }
 TEST(RC6Coverage, RoundTripsAndConcurrency) { Rc6Stress(); }
 TEST(CryptoValidation, InvalidEnumsAndParameters) { InvalidEnums(); }
