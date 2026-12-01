@@ -4,7 +4,6 @@
 #include <vector>
 #include <span>
 #include <cstddef>
-#include <cstdint>
 #include "cipher.hpp"
 
 namespace crypto::cipher {
