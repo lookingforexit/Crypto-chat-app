@@ -2,7 +2,7 @@
 #define CRYPTOCHAT_KEY_DERIVATION_HPP
 
 #include <vector>
-#include "sha256.hpp"
+#include "crypto/sha256.hpp"
 
 namespace crypto {
     [[nodiscard]]

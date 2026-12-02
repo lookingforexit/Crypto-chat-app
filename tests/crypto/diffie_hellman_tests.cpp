@@ -1,9 +1,9 @@
 #include <gtest/gtest.h>
-#include "diffie_hellman.hpp"
+#include "crypto/diffie_hellman.hpp"
 #include "dh_vectors.hpp"
-#include "rc6.hpp"
-#include "camellia.hpp"
-#include "context.hpp"
+#include "crypto/rc6.hpp"
+#include "crypto/camellia.hpp"
+#include "crypto/context.hpp"
 #include <algorithm>
 #include <array>
 #include <future>

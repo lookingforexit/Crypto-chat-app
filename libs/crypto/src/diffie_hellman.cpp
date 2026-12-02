@@ -1,9 +1,9 @@
-#include "diffie_hellman.hpp"
+#include "crypto/diffie_hellman.hpp"
 
 #include <stdexcept>
 #include <boost/multiprecision/cpp_int.hpp>
 #include <sys/random.h>
-#include "key_derivation.hpp"
+#include "crypto/key_derivation.hpp"
 
 namespace crypto {
     namespace {

@@ -5,9 +5,9 @@
 #include <future>
 #include <filesystem>
 #include <memory>
-#include "cipher.hpp"
-#include "padding.hpp"
-#include "modes.hpp"
+#include "crypto/cipher.hpp"
+#include "crypto/padding.hpp"
+#include "crypto/modes.hpp"
 
 namespace crypto::context {
     class SymmetricCipherContext final {

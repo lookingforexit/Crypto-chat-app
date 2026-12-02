@@ -1,5 +1,5 @@
 #include <gtest/gtest.h>
-#include "rc6.hpp"
+#include "crypto/rc6.hpp"
 #include <array>
 #include <iostream>
 #include <stdexcept>

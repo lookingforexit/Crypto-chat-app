@@ -6,8 +6,8 @@
 #include <cstddef>
 #include <memory>
 #include <iosfwd>
-#include "cipher.hpp"
-#include "padding.hpp"
+#include "crypto/cipher.hpp"
+#include "crypto/padding.hpp"
 
 namespace crypto::modes {
     enum class CipherMode {

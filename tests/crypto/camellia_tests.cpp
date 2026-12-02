@@ -1,4 +1,4 @@
-#include "camellia.hpp"
+#include "crypto/camellia.hpp"
 #include <gtest/gtest.h>
 #include <array>
 #include <algorithm>

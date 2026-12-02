@@ -1,4 +1,4 @@
-#include "modes.hpp"
+#include "crypto/modes.hpp"
 
 #include <cstddef>
 #include <exception>
@@ -11,8 +11,8 @@
 #include <istream>
 #include <ostream>
 #include <array>
-#include "cipher.hpp"
-#include "padding.hpp"
+#include "crypto/cipher.hpp"
+#include "crypto/padding.hpp"
 
 namespace crypto::modes {
     namespace {

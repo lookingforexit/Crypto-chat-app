@@ -4,7 +4,7 @@
 #include <cstddef>
 #include <span>
 #include <vector>
-#include "cipher.hpp"
+#include "crypto/cipher.hpp"
 
 namespace crypto::cipher {
     class Camellia final : public SymmetricCipher {

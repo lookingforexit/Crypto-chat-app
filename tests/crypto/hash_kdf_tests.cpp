@@ -1,6 +1,6 @@
 #include <gtest/gtest.h>
-#include "sha256.hpp"
-#include "key_derivation.hpp"
+#include "crypto/sha256.hpp"
+#include "crypto/key_derivation.hpp"
 #include "hash_kdf_vectors.hpp"
 #include <algorithm>
 #include <future>

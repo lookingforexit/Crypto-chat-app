@@ -1,4 +1,4 @@
-#include "rc6.hpp"
+#include "crypto/rc6.hpp"
 
 #include <bit>
 #include <array>

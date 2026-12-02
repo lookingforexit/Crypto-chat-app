@@ -4,7 +4,7 @@
 #include <vector>
 #include <span>
 #include <cstddef>
-#include "cipher.hpp"
+#include "crypto/cipher.hpp"
 
 namespace crypto::cipher {
     class RC6 final : public SymmetricCipher {

@@ -1,10 +1,10 @@
 #include <gtest/gtest.h>
 #include <tuple>
-#include "rc6.hpp"
-#include "camellia.hpp"
-#include "modes.hpp"
-#include "padding.hpp"
-#include "context.hpp"
+#include "crypto/rc6.hpp"
+#include "crypto/camellia.hpp"
+#include "crypto/modes.hpp"
+#include "crypto/padding.hpp"
+#include "crypto/context.hpp"
 #include <algorithm>
 #include <array>
 #include <future>
