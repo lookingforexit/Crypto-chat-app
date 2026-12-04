@@ -1,38 +1,44 @@
 #include "crypto/key_derivation.hpp"
 
+#include <algorithm>
+#include <stdexcept>
+
 
 namespace crypto {
-    std::array<std::byte, 32> HmacSha256(std::span<const std::byte> key, std::span<const std::byte> msg) {
+    HmacSha256Context::HmacSha256Context(std::span<const std::byte> key) {
         std::array<std::byte, 64> key_block{};
-
         if (key.size() > key_block.size()) {
             const auto digest = Sha256(key);
             std::ranges::copy(digest, key_block.begin());
         } else {
             std::ranges::copy(key, key_block.begin());
         }
-
         std::array<std::byte, 64> inner_pad{};
         std::array<std::byte, 64> outer_pad{};
-
         for (std::size_t i = 0; i < key_block.size(); ++i) {
             inner_pad[i] = key_block[i] ^ std::byte{0x36};
             outer_pad[i] = key_block[i] ^ std::byte{0x5c};
         }
+        inner_.Update(inner_pad);
+        outer_.Update(outer_pad);
+    }
 
-        std::vector inner_input(inner_pad.begin(), inner_pad.end());
+    void HmacSha256Context::Update(std::span<const std::byte> data) {
+        inner_.Update(data);
+    }
 
-        inner_input.insert(inner_input.end(), msg.begin(), msg.end());
+    std::array<std::byte, 32> HmacSha256Context::Finalize() const {
+        auto outer = outer_;
+        outer.Update(inner_.Finalize());
 
-        const auto inner_hash = Sha256(inner_input);
+        return outer.Finalize();
+    }
 
-        std::array<std::byte, 96> outer_input{};
+    std::array<std::byte, 32> HmacSha256(std::span<const std::byte> key, std::span<const std::byte> msg) {
+        HmacSha256Context context(key);
+        context.Update(msg);
 
-        const auto next = std::ranges::copy(outer_pad,outer_input.begin()).out;
-
-        std::ranges::copy(inner_hash, next);
-
-        return Sha256(outer_input);
+        return context.Finalize();
     }
 
     std::vector<std::byte> DeriveKey(
@@ -61,6 +67,6 @@ namespace crypto {
         const auto block = HmacSha256(prk, expand_input);
         const auto key = std::span<const std::byte>{block}.first(key_size);
 
-        return std::vector(key.begin(), key.end());
+        return {key.begin(), key.end()};
     }
 }

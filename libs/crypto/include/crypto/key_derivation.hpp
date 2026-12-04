@@ -1,10 +1,24 @@
-#ifndef CRYPTOCHAT_KEY_DERIVATION_HPP
-#define CRYPTOCHAT_KEY_DERIVATION_HPP
+#ifndef CRYPTO_CHAT_KEY_DERIVATION_HPP
+#define CRYPTO_CHAT_KEY_DERIVATION_HPP
 
 #include <vector>
 #include "crypto/sha256.hpp"
 
 namespace crypto {
+    class HmacSha256Context final {
+    public:
+        explicit HmacSha256Context(std::span<const std::byte> key);
+
+        void Update(std::span<const std::byte> data);
+
+        [[nodiscard]]
+        std::array<std::byte, 32> Finalize() const;
+
+    private:
+        Sha256Context inner_;
+        Sha256Context outer_;
+    };
+
     [[nodiscard]]
     std::array<std::byte, 32> HmacSha256(std::span<const std::byte> key, std::span<const std::byte> msg);
 
@@ -15,4 +29,4 @@ namespace crypto {
     );
 }
 
-#endif //CRYPTOCHAT_KEY_DERIVATION_HPP
+#endif //CRYPTO_CHAT_KEY_DERIVATION_HPP

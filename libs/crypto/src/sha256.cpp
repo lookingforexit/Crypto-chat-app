@@ -1,6 +1,9 @@
 #include "crypto/sha256.hpp"
 
-#include <vector>
+#include <algorithm>
+#include <bit>
+#include <limits>
+#include <stdexcept>
 
 namespace crypto {
     namespace {
@@ -24,108 +27,125 @@ namespace crypto {
         };
     }
 
-    std::array<std::byte, 32> Sha256(std::span<const std::byte> data) {
-        if (data.size() > (std::numeric_limits<std::uint64_t>::max() >> 3)) {
-            throw std::logic_error("data is too big");
-        }
+    void Sha256Context::Compress(std::span<const std::byte, 64> block) {
+        std::array<std::uint32_t, 64> words{};
 
-        const std::uint64_t bit_length = data.size() << 3;
-
-        std::vector message(data.begin(), data.end());
-
-        message.push_back(std::byte{0x80});
-
-        while ((message.size() & 63) != 56) {
-            message.push_back(std::byte{0});
-        }
-
-        for (int shift = 56; shift >= 0; shift -= 8) {
-            message.push_back(static_cast<std::byte>((bit_length >> shift) & 0xFF));
-        }
-
-        std::array<std::uint32_t, 8> state{
-            0x6a09e667,
-            0xbb67ae85,
-            0x3c6ef372,
-            0xa54ff53a,
-            0x510e527f,
-            0x9b05688c,
-            0x1f83d9ab,
-            0x5be0cd19
-        };
-
-        for (std::size_t offset = 0; offset < message.size(); offset += 64) {
-            std::array<std::uint32_t, 64> words{};
-
-            for (std::size_t i = 0; i < 16; ++i) {
-                for (std::size_t j = 0; j < 4; ++j) {
-                    words[i] = (words[i] << 8) | std::to_integer<std::uint32_t>(message[offset + i * 4 + j]);
-                }
+        for (std::size_t i = 0; i < 16; ++i) {
+            for (std::size_t j = 0; j < 4; ++j) {
+                words[i] = (words[i] << 8) | std::to_integer<std::uint32_t>(block[i * 4 + j]);
             }
-
-            for (std::size_t i = 16; i < words.size(); ++i) {
-                const auto x = words[i - 15];
-                const auto y = words[i - 2];
-
-                const auto sigma0 = std::rotr(x, 7) ^ std::rotr(x, 18) ^ (x >> 3);
-                const auto sigma1 = std::rotr(y, 17) ^ std::rotr(y, 19) ^ (y >> 10);
-
-                words[i] = words[i - 16] + sigma0 + words[i - 7] + sigma1;
-            }
-
-            auto a = state[0];
-            auto b = state[1];
-            auto c = state[2];
-            auto d = state[3];
-            auto e = state[4];
-            auto f = state[5];
-            auto g = state[6];
-            auto h = state[7];
-
-            for (std::size_t i = 0; i < words.size(); ++i) {
-                const auto sum1 = std::rotr(e, 6) ^ std::rotr(e, 11) ^ std::rotr(e, 25);
-
-                const auto choose = (e & f) ^ (~e & g);
-
-                const auto temp1 = h + sum1 + choose + kRoundConstants[i] + words[i];
-
-                const auto sum0 = std::rotr(a, 2) ^ std::rotr(a, 13) ^ std::rotr(a, 22);
-
-                const auto majority = (a & b) ^ (a & c) ^ (b & c);
-
-                const auto temp2 = sum0 + majority;
-
-                h = g;
-                g = f;
-                f = e;
-                e = d + temp1;
-                d = c;
-                c = b;
-                b = a;
-                a = temp1 + temp2;
-            }
-
-            state[0] += a;
-            state[1] += b;
-            state[2] += c;
-            state[3] += d;
-            state[4] += e;
-            state[5] += f;
-            state[6] += g;
-            state[7] += h;
         }
 
+        for (std::size_t i = 16; i < words.size(); ++i) {
+            const auto x = words[i - 15];
+            const auto y = words[i - 2];
+
+            const auto sigma0 = std::rotr(x, 7) ^ std::rotr(x, 18) ^ (x >> 3);
+            const auto sigma1 = std::rotr(y, 17) ^ std::rotr(y, 19) ^ (y >> 10);
+
+            words[i] = words[i - 16] + sigma0 + words[i - 7] + sigma1;
+        }
+
+        auto a = state_[0];
+        auto b = state_[1];
+        auto c = state_[2];
+        auto d = state_[3];
+        auto e = state_[4];
+        auto f = state_[5];
+        auto g = state_[6];
+        auto h = state_[7];
+
+        for (std::size_t i = 0; i < words.size(); ++i) {
+            const auto sum1 = std::rotr(e, 6) ^ std::rotr(e, 11) ^ std::rotr(e, 25);
+
+            const auto choose = (e & f) ^ (~e & g);
+
+            const auto temp1 = h + sum1 + choose + kRoundConstants[i] + words[i];
+
+            const auto sum0 = std::rotr(a, 2) ^ std::rotr(a, 13) ^ std::rotr(a, 22);
+
+            const auto majority = (a & b) ^ (a & c) ^ (b & c);
+
+            const auto temp2 = sum0 + majority;
+
+            h = g;
+            g = f;
+            f = e;
+            e = d + temp1;
+            d = c;
+            c = b;
+            b = a;
+            a = temp1 + temp2;
+        }
+
+        state_[0] += a;
+        state_[1] += b;
+        state_[2] += c;
+        state_[3] += d;
+        state_[4] += e;
+        state_[5] += f;
+        state_[6] += g;
+        state_[7] += h;
+    }
+
+    void Sha256Context::Update(std::span<const std::byte> data) {
+        constexpr auto max_bytes = std::numeric_limits<std::uint64_t>::max() >> 3;
+        if (data.size() > max_bytes - total_size_) {
+            throw std::length_error("SHA-256 input is too large");
+        }
+        total_size_ += data.size();
+
+        if (buffer_size_ != 0) {
+            const auto count = std::min(buffer_.size() - buffer_size_, data.size());
+            std::copy_n(data.begin(), count, buffer_.begin() + buffer_size_);
+            buffer_size_ += count;
+            data = data.subspan(count);
+            if (buffer_size_ == buffer_.size()) {
+                Compress(buffer_);
+                buffer_size_ = 0;
+            }
+        }
+        while (data.size() >= buffer_.size()) {
+            Compress(data.first<64>());
+            data = data.subspan(buffer_.size());
+        }
+        if (!data.empty()) {
+            std::ranges::copy(data, buffer_.begin());
+            buffer_size_ = data.size();
+        }
+    }
+
+    std::array<std::byte, 32> Sha256Context::Finalize() const {
+        auto copy = *this;
+        const auto bit_length = total_size_ << 3;
+        copy.buffer_[copy.buffer_size_++] = std::byte{0x80};
+        if (copy.buffer_size_ > 56) {
+            std::fill(copy.buffer_.begin() + copy.buffer_size_, copy.buffer_.end(), std::byte{});
+            copy.Compress(copy.buffer_);
+            copy.buffer_size_ = 0;
+        }
+        std::fill(copy.buffer_.begin() + copy.buffer_size_, copy.buffer_.begin() + 56, std::byte{});
+        for (std::size_t i = 0; i < 8; ++i) {
+            copy.buffer_[56 + i] = static_cast<std::byte>((bit_length >> ((7 - i) << 3)) & 0xFF);
+        }
+        copy.Compress(copy.buffer_);
         std::array<std::byte, 32> result{};
 
-        for (std::size_t i = 0; i < state.size(); ++i) {
+        for (std::size_t i = 0; i < copy.state_.size(); ++i) {
             for (std::size_t j = 0; j < 4; ++j) {
                 const auto shift = (3 - j) << 3;
 
-                result[i * 4 + j] = static_cast<std::byte>((state[i] >> shift) & 0xFF
-                );
+                result[i * 4 + j] = static_cast<std::byte>((copy.state_[i] >> shift) & 0xFF);
             }
         }
 
         return result;
+    }
+
+    std::array<std::byte, 32> Sha256(std::span<const std::byte> data) {
+        Sha256Context context;
+        context.Update(data);
+
+        return context.Finalize();
     }
 }
