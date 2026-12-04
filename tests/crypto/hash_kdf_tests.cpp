@@ -140,3 +140,76 @@ TEST(HashAndKdf, ConcurrentCallsHaveNoSharedMutableState) {
     for (auto& job : jobs) EXPECT_TRUE(job.get());
 }
 }
+
+// Chunk boundaries must not affect SHA-256 or HMAC. Expected values are
+// independent fixtures, rather than results from our one-shot wrappers.
+TEST(StreamingSha256, IndependentVectorsAcrossChunkBoundaries) {
+    for (const auto& v : crypto_test_vectors::hashes) {
+        const auto input = Pattern(v.size);
+        for (const std::size_t step : {1u, 7u, 55u, 56u, 63u, 64u, 65u, 4096u}) {
+            SCOPED_TRACE(testing::Message() << "size=" << v.size << " step=" << step);
+            crypto::Sha256Context context;
+            context.Update({});
+            for (std::size_t offset = 0; offset < input.size();) {
+                const auto count = std::min(step, input.size() - offset);
+                context.Update(std::span(input).subspan(offset, count));
+                context.Update({});
+                offset += count;
+            }
+            EXPECT_EQ(Hex(context.Finalize()), v.expected);
+            EXPECT_EQ(Hex(context.Finalize()), v.expected);
+        }
+    }
+}
+
+TEST(StreamingHmacSha256,IndependentVectorsAcrossChunkBoundaries) {
+    for (const auto& v : crypto_test_vectors::hmacs) {
+        auto key = Pattern(v.key_size);
+        const auto input = Pattern(v.message_size);
+        for (const std::size_t step : {1u, 7u, 55u, 64u, 65u, 4096u}) {
+            SCOPED_TRACE(testing::Message() << "key=" << v.key_size
+                << " size=" << v.message_size << " step=" << step);
+            crypto::HmacSha256Context context(key);
+            context.Update({});
+            for (std::size_t offset = 0; offset < input.size();) {
+                const auto count = std::min(step, input.size() - offset);
+                context.Update(std::span(input).subspan(offset, count));
+                context.Update({});
+                offset += count;
+            }
+            EXPECT_EQ(Hex(context.Finalize()), v.expected);
+            EXPECT_EQ(Hex(context.Finalize()), v.expected);
+        }
+    }
+}
+
+TEST(StreamingSha256, FinalizeDoesNotConsumeState) {
+    crypto::Sha256Context context;
+    context.Update(AsBytes("a"));
+    EXPECT_EQ(context.Finalize(), crypto::Sha256(AsBytes("a")));
+    context.Update(AsBytes("bc"));
+    EXPECT_EQ(Hex(context.Finalize()),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+}
+
+TEST(StreamingHmacSha256, OwnsKeyAndFinalizeDoesNotConsumeState) {
+    auto key = Pattern(131);
+    const auto original = key;
+    crypto::HmacSha256Context context(key);
+    std::fill(key.begin(), key.end(), std::byte{});
+    context.Update(AsBytes("a"));
+    EXPECT_EQ(context.Finalize(), crypto::HmacSha256(original, AsBytes("a")));
+    context.Update(AsBytes("bc"));
+    EXPECT_EQ(context.Finalize(), crypto::HmacSha256(original, AsBytes("abc")));
+}
+
+TEST(StreamingSha256, MillionBytesWithReusedBuffer) {
+    std::array<std::byte, 1000> buffer;
+    buffer.fill(std::byte{'a'});
+    crypto::Sha256Context context;
+    for (int i = 0; i < 1000; ++i) {
+        context.Update(buffer);
+    }
+    EXPECT_EQ(Hex(context.Finalize()),
+        "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+}
