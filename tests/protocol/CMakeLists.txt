@@ -11,6 +11,7 @@ add_executable(protocol_tests
     session_keys_tests.cpp
     key_confirmation_tests.cpp
     secure_message_tests.cpp
+    control_message_tests.cpp
 )
 target_link_libraries(protocol_tests PRIVATE
     CryptoChat::Protocol

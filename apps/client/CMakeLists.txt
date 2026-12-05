@@ -1,0 +1,13 @@
+add_library(chat_client_core STATIC
+    src/file_transfer.cpp
+    src/secure_chat_session.cpp
+)
+add_library(CryptoChat::Client ALIAS chat_client_core)
+target_include_directories(chat_client_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(chat_client_core PUBLIC CryptoChat::Protocol)
+target_compile_features(chat_client_core PUBLIC cxx_std_23)
+if(MSVC)
+    target_compile_options(chat_client_core PRIVATE /W4)
+else()
+    target_compile_options(chat_client_core PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+endif()
