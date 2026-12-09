@@ -11,3 +11,8 @@ if(MSVC)
 else()
     target_compile_options(chat_client_core PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
 endif()
+
+if(BUILD_APPS)
+    add_executable(chat_client src/gui/main.cpp)
+    target_link_libraries(chat_client PRIVATE CryptoChat::Client CryptoChat::Network Qt6::Widgets)
+endif()

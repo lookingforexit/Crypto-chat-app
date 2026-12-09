@@ -1,0 +1,7 @@
+if(NOT TARGET GTest::gtest)
+    find_package(GTest CONFIG REQUIRED)
+endif()
+add_executable(network_tests framed_socket_tests.cpp)
+target_link_libraries(network_tests PRIVATE CryptoChat::Network GTest::gtest)
+include(GoogleTest)
+gtest_discover_tests(network_tests DISCOVERY_TIMEOUT 30 PROPERTIES TIMEOUT 15)

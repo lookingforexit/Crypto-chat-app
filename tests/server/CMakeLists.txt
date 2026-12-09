@@ -1,0 +1,7 @@
+if(NOT TARGET GTest::gtest_main)
+    find_package(GTest CONFIG REQUIRED)
+endif()
+add_executable(server_tests rabbitmq_broker_tests.cpp)
+target_link_libraries(server_tests PRIVATE CryptoChat::Server GTest::gtest_main)
+include(GoogleTest)
+gtest_discover_tests(server_tests DISCOVERY_TIMEOUT 30 PROPERTIES TIMEOUT 30)
