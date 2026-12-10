@@ -1,4 +1,20 @@
 services:
+  postgres:
+    image: postgres:17
+    ports:
+      - "127.0.0.1:${PGPORT:-5252}:5432"
+    environment:
+      POSTGRES_DB: ${PGDATABASE:-cryptochat}
+      POSTGRES_USER: ${PGUSER:-cryptochat}
+      POSTGRES_PASSWORD: ${PGPASSWORD:-local-development-only}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./postgres:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
   rabbitmq:
     image: rabbitmq:4-management
     ports:
@@ -15,4 +31,5 @@ services:
       timeout: 5s
       retries: 10
 volumes:
+  postgres_data:
   rabbitmq_data:

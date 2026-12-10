@@ -16,6 +16,10 @@ namespace network {
         DeliverChunk = 7,
         AckChunk = 8,
         SessionClosed = 9,
+        RegisterRequest = 10,
+        RegisterReply = 11,
+        LoginRequest = 12,
+        LoginReply = 13,
     };
 
     inline constexpr qsizetype kMaxPayloadSize = 64 << 10;

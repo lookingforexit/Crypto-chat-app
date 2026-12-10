@@ -27,6 +27,14 @@ namespace crypto {
         std::span<const std::byte> secret, std::span<const std::byte> salt,
         std::span<const std::byte> info, std::size_t key_size
     );
+
+    [[nodiscard]]
+    std::vector<std::byte> Pbkdf2HmacSha256(
+        std::span<const std::byte> password,
+        std::span<const std::byte> salt,
+        std::uint32_t iterations,
+        std::size_t key_size = 32
+    );
 }
 
 #endif //CRYPTO_CHAT_KEY_DERIVATION_HPP

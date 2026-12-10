@@ -7,6 +7,7 @@
 #include <chrono>
 #include <map>
 #include "network/framed_socket.hpp"
+#include "server/postgres_users.hpp"
 #include "server/rabbitmq_broker.hpp"
 #include "server/session_server.hpp"
 
@@ -30,9 +31,21 @@ int main(int argc, char* argv[]) {
     settings.user = qEnvironmentVariable("RABBITMQ_USER", QStringLiteral("cryptochat")).toUtf8().constData();
     settings.password = qEnvironmentVariable("RABBITMQ_PASSWORD", QStringLiteral("local-development-only")).toUtf8().constData();
     std::unique_ptr<server::RabbitMqBroker> broker;
+    server::PostgresSettings database_settings;
+    database_settings.host = qEnvironmentVariable("PGHOST", QStringLiteral("127.0.0.1")).toUtf8().constData();
+    database_settings.database = qEnvironmentVariable("PGDATABASE", QStringLiteral("cryptochat")).toUtf8().constData();
+    database_settings.user = qEnvironmentVariable("PGUSER", QStringLiteral("cryptochat")).toUtf8().constData();
+    database_settings.password = qEnvironmentVariable("PGPASSWORD", QStringLiteral("local-development-only")).toUtf8().constData();
+    database_settings.port = qEnvironmentVariable("PGPORT", QStringLiteral("5252")).toUShort(&valid);
+    if (!valid || database_settings.port == 0) {
+        QTextStream(stderr) << "invalid database port\n";
+        return 1;
+    }
+    std::unique_ptr<server::PostgresUsers> users;
 
     try {
         broker = std::make_unique<server::RabbitMqBroker>(std::move(settings));
+        users = std::make_unique<server::PostgresUsers>(std::move(database_settings));
     } catch (const std::exception& error) {
         QTextStream(stderr) << error.what() << '\n';
         return 1;
@@ -70,16 +83,19 @@ int main(int argc, char* argv[]) {
         }
     });
     auto connecting = broker->Connect();
-    QTimer broker_timer;
-    broker_timer.setInterval(50);
-    QObject::connect(&broker_timer, &QTimer::timeout, &app, [&] {
-        if (connecting.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+    auto database_connecting = users->Connect();
+    QTimer startup_timer;
+    startup_timer.setInterval(50);
+    QObject::connect(&startup_timer, &QTimer::timeout, &app, [&] {
+        if (connecting.wait_for(std::chrono::seconds(0)) != std::future_status::ready ||
+            database_connecting.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
             return;
         }
 
-        broker_timer.stop();
+        startup_timer.stop();
 
         try {
+            database_connecting.get();
             connecting.get();
             if (!server.listen(QHostAddress::LocalHost, port)) {
                 QTextStream(stderr) << server.errorString() << '\n';
@@ -88,6 +104,7 @@ int main(int argc, char* argv[]) {
             }
 
             QTextStream(stdout) << "RabbitMQ connected\n";
+            QTextStream(stdout) << "PostgreSQL connected\n";
             QTextStream(stdout) << "CryptoChat server: 127.0.0.1:" << port << '\n';
             delivery_timer.start();
         } catch (const std::exception& error) {
@@ -95,7 +112,7 @@ int main(int argc, char* argv[]) {
             QCoreApplication::exit(1);
         }
     });
-    broker_timer.start();
+    startup_timer.start();
     QObject::connect(&server, &QTcpServer::newConnection, &app, [&] {
         while (server.hasPendingConnections()) {
             auto* connection = new network::FramedSocket(server.nextPendingConnection(), &server);

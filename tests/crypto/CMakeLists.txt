@@ -15,6 +15,7 @@ add_executable(crypto_tests
     coverage_tests.cpp
     camellia_tests.cpp
     hash_kdf_tests.cpp
+    pbkdf2_tests.cpp
     diffie_hellman_tests.cpp
 )
 target_link_libraries(crypto_tests PRIVATE CryptoChat::Crypto GTest::gtest_main Threads::Threads)

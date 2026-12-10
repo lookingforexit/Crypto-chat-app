@@ -3,6 +3,7 @@ add_library(chat_network STATIC
     src/framed_socket.cpp
     src/frame.cpp
     src/session_message.cpp
+    src/auth_message.cpp
 )
 add_library(CryptoChat::Network ALIAS chat_network)
 set_target_properties(chat_network PROPERTIES AUTOMOC ON)
