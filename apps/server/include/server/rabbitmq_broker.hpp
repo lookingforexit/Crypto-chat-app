@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 #include "protocol/transfer.hpp"
+#include "server/fragment_broker.hpp"
 
 namespace server {
     struct RabbitMqSettings {
@@ -16,16 +17,10 @@ namespace server {
         std::string virtual_host = "/";
     };
 
-    struct BrokerDelivery {
-        std::uint64_t delivery_tag{};
-        bool redelivered{};
-        protocol::TransferChunk chunk;
-    };
-
-    class RabbitMqBroker final {
+    class RabbitMqBroker final : public FragmentBroker {
     public:
         explicit RabbitMqBroker(RabbitMqSettings settings = {});
-        ~RabbitMqBroker();
+        ~RabbitMqBroker() override;
 
         RabbitMqBroker(const RabbitMqBroker& other) = delete;
         RabbitMqBroker& operator=(const RabbitMqBroker& other) = delete;
@@ -35,17 +30,17 @@ namespace server {
         [[nodiscard]]
         std::future<void> Disconnect();
         [[nodiscard]]
-        std::future<void> DeclareQueue(std::string queue);
+        std::future<void> DeclareQueue(std::string queue) override;
         [[nodiscard]]
-        std::future<void> DeleteQueue(std::string queue);
+        std::future<void> DeleteQueue(std::string queue) override;
         [[nodiscard]]
-        std::future<void> Publish(std::string queue, protocol::TransferChunk chunk);
+        std::future<void> Publish(std::string queue, protocol::TransferChunk chunk) override;
         [[nodiscard]]
-        std::future<std::optional<BrokerDelivery>> Get(std::string queue);
+        std::future<std::optional<BrokerDelivery>> Get(std::string queue) override;
         [[nodiscard]]
-        std::future<void> Ack(std::uint64_t delivery_tag);
+        std::future<void> Ack(std::uint64_t delivery_tag) override;
         [[nodiscard]]
-        std::future<void> Requeue(std::uint64_t delivery_tag);
+        std::future<void> Requeue(std::uint64_t delivery_tag) override;
 
     private:
         class RabbitMqBrokerImpl;

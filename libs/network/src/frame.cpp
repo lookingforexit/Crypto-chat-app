@@ -7,7 +7,7 @@
 namespace network {
     namespace {
         void ValidateType(MessageType type) {
-            if (type != MessageType::Hello && type != MessageType::HelloReply) {
+            if (static_cast<quint8>(type) > static_cast<quint8>(MessageType::SessionClosed)) {
                 throw std::invalid_argument("invalid network msg type");
             }
         }

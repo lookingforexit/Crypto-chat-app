@@ -10,8 +10,10 @@
 #include <mutex>
 #include <queue>
 #include <map>
+#include <ranges>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 
 namespace server {
     namespace {
@@ -104,11 +106,13 @@ namespace server {
             void DeleteQueue(const std::string& queue) {
                 RequireConnected();
 
-                if (!pending_.empty()) {
-                    throw std::logic_error("broker has pending fragments");
+                for (const auto &[fst, snd]: pending_ | std::views::values) {
+                    if (snd == queue) {
+                        throw std::logic_error("broker queue has pending fragments");
+                    }
                 }
 
-                amqp_queue_delete(connection_, kReceiveChannel, amqp_cstring_bytes(queue.c_str()), 1, 1);
+                amqp_queue_delete(connection_, kReceiveChannel, amqp_cstring_bytes(queue.c_str()), 1, 0);
                 Check(amqp_get_rpc_reply(connection_));
                 amqp_maybe_release_buffers(connection_);
             }
@@ -213,7 +217,7 @@ namespace server {
                 }
 
                 const auto id = next_delivery_++;
-                pending_.emplace(id, tag);
+                pending_.emplace(id, std::pair{tag, queue});
 
                 return BrokerDelivery{.delivery_tag = id, .redelivered = redelivered, .chunk = std::move(chunk)};
             }
@@ -228,9 +232,9 @@ namespace server {
                 }
 
                 if (requeue) {
-                    Check(amqp_basic_reject(connection_, kReceiveChannel, found->second, 1));
+                    Check(amqp_basic_reject(connection_, kReceiveChannel, found->second.first, 1));
                 } else {
-                    Check(amqp_basic_ack(connection_, kReceiveChannel, found->second, 0));
+                    Check(amqp_basic_ack(connection_, kReceiveChannel, found->second.first, 0));
                 }
 
                 pending_.erase(tag);
@@ -265,7 +269,7 @@ namespace server {
             amqp_connection_state_t connection_{};
             std::uint64_t next_publish_ = 1;
             std::uint64_t next_delivery_ = 1;
-            std::map<std::uint64_t, std::uint64_t> pending_;
+            std::map<std::uint64_t, std::pair<std::uint64_t, std::string>> pending_;
         };
     }
 

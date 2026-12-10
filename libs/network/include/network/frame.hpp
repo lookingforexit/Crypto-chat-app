@@ -8,6 +8,14 @@ namespace network {
     enum class MessageType : quint8 {
         Hello = 0,
         HelloReply = 1,
+        KeyExchange = 2,
+        KeyConfirmation = 3,
+        Control = 4,
+        PublishChunk = 5,
+        ChunkPublished = 6,
+        DeliverChunk = 7,
+        AckChunk = 8,
+        SessionClosed = 9,
     };
 
     inline constexpr qsizetype kMaxPayloadSize = 64 << 10;
