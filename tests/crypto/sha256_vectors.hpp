@@ -1,0 +1,35 @@
+// Fixed independent answers generated with Python hashlib. No runtime dependency.
+#pragma once
+#include <array>
+#include <cstddef>
+#include <string_view>
+namespace crypto_test_vectors {
+struct HashVector { std::size_t size; std::string_view expected; };
+inline constexpr std::array<HashVector, 25> hashes{{
+    {0, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+    {1, "e7cf46a078fed4fafd0b5e3aff144802b853f8ae459a4f0c14add3314b7cc3a6"},
+    {2, "cdc63a6325d5fa92515578c0b418e6eeec1c6d085937a24fc43c2126ea517457"},
+    {3, "b39fad1a1075f64570b3226d339ea818f9c66ecd2f1c59fd8b9c5a32b54c513f"},
+    {7, "e759cdfe6d8119afd0dccf1b85394ff66d02636fd01db3189dae43e91e3c1385"},
+    {15, "09792492cd2b1db99c9726d9e94640a1b7fd99dce348acbdcd55daba1c7e7bf2"},
+    {16, "cd7d620a0588e54dd46e114a6f4ae5212c82e48abe5a13703649a745861a0c60"},
+    {31, "0cc420417cb6a768e632bf1be8d1f197c9c0e9dd1dd2021e3bd37c46cee0516f"},
+    {32, "83b7a8ed859053c81d818870fab1f8b1ae44d06a98a9665d369a8fd7d2838ded"},
+    {55, "2900465fcb533e05a158fd2b3be0e5e3b03740d83060aa3580e0d98a96bf2384"},
+    {56, "31454ff48ef36af2f08fd511bdc37d9d5855ac23e992e5ff5445cb6b7674a674"},
+    {57, "bcc0a5d3791b985b7550e04ca660a6c63a589ba1edd2283c8e110e5b515df124"},
+    {63, "5f6401b96532c36de4e65beec0409b69b1d181864c8009b7a04f43e5d56350d1"},
+    {64, "94eb5de4943613fd048dc93393ab06877405faa39c11f53e9386083339833e7e"},
+    {65, "fc518669b6eb4b4dd91827ecacef86689c725bd5bab888fd3b26dbb196eec954"},
+    {119, "b0dc41b1a384e2f1203f0351b38fbeaafceef577ce1191d5bfc25da39f721eae"},
+    {120, "5df24dd802ac26132ce608dcb5f09841eef039ee0f152acf98d26d17fe4e88e6"},
+    {127, "0fe729ff19257bd6fec853acc2ea355f6b34b58e6c0f684c3e188fcdfcd9baae"},
+    {128, "0aedd4856f8eba0963627336ad5144a9a7dbe12498e6066f0165fc97d8ddee4c"},
+    {129, "4f1757ae4bffbae86d775b831765b75af154d52f7deaa46dd378051a2d3ad57f"},
+    {255, "3c835ac0bba7147eaa568a76183d465e72ac456df24b55e01d44dc87be05a971"},
+    {256, "3ef33734daae0e353f132ff5f3241d8f86ba81f851c0b9685149f079c16eb45b"},
+    {257, "08570fb3dfab53bcb3e8f4ca60b7331d9c603460a45d978226e18dd019468d07"},
+    {1024, "ffbad8f947474cfdd5b2bb22d7e0bf5ee8ba2b7af859d0c2bb28622db6a4be47"},
+    {4096, "4e441a3533bb2c10cd5649981d395744213e09a336746b5a3458fee4057205ec"},
+}};
+}
