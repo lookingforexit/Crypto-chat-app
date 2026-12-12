@@ -29,9 +29,7 @@ namespace client {
         [[nodiscard]]
         std::vector<std::byte> AcceptRequest(std::span<const std::byte> data);
         void AcceptResponse(std::span<const std::byte> data);
-        [[nodiscard]]
-        std::vector<std::byte> CreateConfirmation();
-        void AcceptConfirmation(std::span<const std::byte> data);
+
         [[nodiscard]]
         protocol::ExchangeState State() const noexcept;
         [[nodiscard]]
@@ -81,7 +79,7 @@ namespace client {
         };
 
         void RequireOpen() const;
-        void RequireConfirmed() const;
+        void RequireReady() const;
         void Close();
         void HandleResendRequest(const protocol::ControlMessage& msg);
         void ValidateOffer(
@@ -92,7 +90,6 @@ namespace client {
         ) const;
         void ApplyControl(const protocol::ControlMessage& msg);
         std::vector<std::byte> SendControl(const protocol::ControlPayload& payload);
-        std::vector<std::byte> MakeEncryptionKey(std::uint64_t sequence, bool sending) const;
         std::vector<std::byte> MakeIV() const;
         std::unique_ptr<crypto::cipher::SymmetricCipher> MakeCipher() const;
 

@@ -1,8 +1,6 @@
 #include "client/file_transfer.hpp"
-#include "crypto/key_derivation.hpp"
 
 #include <algorithm>
-#include <array>
 #include <limits>
 
 namespace client {
@@ -41,42 +39,15 @@ namespace client {
             }
         }
 
-        std::array<std::byte, 32> ComputeTag(std::istream& input,
-                                            const protocol::SecureMessageHeader& header,
-                                            std::span<const std::byte> key,
-                                            const std::atomic_bool* cancel) {
-            CheckStop(cancel);
-            if (key.size() != 32) throw std::invalid_argument("MAC key must contain 32 bytes");
-            if (StreamSize(input) != header.ciphertext_size) {
-                throw std::invalid_argument("ciphertext size does not match metadata");
-            }
-            crypto::HmacSha256Context mac(key);
-            mac.Update(protocol::EncodeAuthenticatedHeader(header));
-            std::array<std::byte, 64u << 10> buffer{};
-            auto remaining = header.ciphertext_size;
-            while (remaining != 0) {
-                CheckStop(cancel);
-                const auto size = static_cast<std::size_t>(std::min<std::uint64_t>(remaining, buffer.size()));
-                const auto bytes = std::span(buffer).first(size);
-                ReadExact(input, bytes);
-                mac.Update(bytes);
-                remaining -= size;
-            }
-            CheckStop(cancel);
-            Rewind(input);
-            return mac.Finalize();
-        }
     }
 
     CiphertextReader::CiphertextReader(std::istream& input,
                                        protocol::SecureMessageHeader header,
-                                       std::span<const std::byte> mac_key,
                                        const std::atomic_bool* cancel)
-        : input_(input), message_{std::move(header), {}} {
+        : input_(input), message_{std::move(header)} {
         CheckStop(cancel);
         message_.header.ciphertext_size = StreamSize(input_);
         ValidateSize(message_.header.ciphertext_size);
-        message_.tag = ComputeTag(input_, message_.header, mac_key, cancel);
     }
 
     const protocol::SecureMessage& CiphertextReader::Message() const noexcept { return message_; }
@@ -108,7 +79,7 @@ namespace client {
         const auto size = message_.header.ciphertext_size;
         if (size > max_ciphertext_size) throw std::length_error("transfer exceeds receive limit");
         ValidateSize(size);
-        (void)protocol::EncodeAuthenticatedHeader(message_.header);
+        (void)protocol::EncodeSecureMessage(message_);
         if (StreamSize(output_) != 0) throw std::invalid_argument("receive stream must be empty");
         const auto count = size == 0 ? 1 : (size - 1) / protocol::kMaxChunkDataSize + 1;
         if (count > received_.max_size()) throw std::length_error("too many transfer chunks");
@@ -117,7 +88,6 @@ namespace client {
 
     bool CiphertextReceiver::Accept(const protocol::TransferChunk& chunk, const std::atomic_bool* cancel) {
         CheckStop(cancel);
-        if (verified_) throw std::logic_error("transfer is already verified");
         if (io_failed_) throw std::logic_error("receive stream previously failed");
         protocol::ValidateTransferChunk(chunk);
         const auto& header = message_.header;
@@ -162,19 +132,5 @@ namespace client {
 
     std::uint64_t CiphertextReceiver::ReceivedBytes() const noexcept { return received_bytes_; }
     bool CiphertextReceiver::Complete() const noexcept { return received_chunks_ == received_.size(); }
-    bool CiphertextReceiver::Verified() const noexcept { return verified_; }
 
-    void CiphertextReceiver::Verify(std::span<const std::byte> mac_key, const std::atomic_bool* cancel) {
-        CheckStop(cancel);
-        if (io_failed_) throw std::logic_error("receive stream previously failed");
-        if (!Complete()) throw std::logic_error("transfer has missing fragments");
-        verified_ = false;
-        const auto tag = ComputeTag(output_, message_.header, mac_key, cancel);
-        unsigned difference = 0;
-        for (std::size_t i = 0; i < tag.size(); ++i) {
-            difference |= std::to_integer<unsigned>(tag[i] ^ message_.tag[i]);
-        }
-        if (difference != 0) throw std::invalid_argument("ciphertext authentication failed");
-        verified_ = true;
-    }
 }

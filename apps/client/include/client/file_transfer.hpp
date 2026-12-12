@@ -24,7 +24,6 @@ namespace client {
     public:
         CiphertextReader(std::istream& input,
                          protocol::SecureMessageHeader header,
-                         std::span<const std::byte> mac_key,
                          const std::atomic_bool* cancel = nullptr);
         CiphertextReader(const CiphertextReader&) = delete;
         CiphertextReader& operator=(const CiphertextReader&) = delete;
@@ -55,11 +54,6 @@ namespace client {
         bool Accept(const protocol::TransferChunk& chunk, const std::atomic_bool* cancel = nullptr);
         [[nodiscard]] std::uint64_t ReceivedBytes() const noexcept;
         [[nodiscard]] bool Complete() const noexcept;
-        [[nodiscard]] bool Verified() const noexcept;
-
-        // Call only after Complete(). Plaintext must not be released before this
-        // succeeds. The caller must not alter output between verification/decrypt.
-        void Verify(std::span<const std::byte> mac_key, const std::atomic_bool* cancel = nullptr);
 
     private:
         std::iostream& output_;
@@ -67,7 +61,6 @@ namespace client {
         std::vector<bool> received_;
         std::uint64_t received_bytes_{};
         std::size_t received_chunks_{};
-        bool verified_{};
         bool io_failed_{};
     };
 }

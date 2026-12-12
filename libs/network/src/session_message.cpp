@@ -54,24 +54,18 @@ namespace network {
                         throw std::invalid_argument("invalid key exchange type");
                     }
                     return;
-                case MessageType::KeyConfirmation:
-                    ValidateSize(data, 1 + kSessionSize + 32, 1 + kSessionSize + 32);
-                    if (static_cast<quint8>(data[0]) > 1) {
-                        throw std::invalid_argument("invalid confirmation role");
-                    }
-                    break;
                 case MessageType::Control: {
                     constexpr auto header = 1 + kSessionSize + static_cast<qsizetype>(sizeof(std::uint64_t));
                     constexpr auto offer_size = kSessionSize + static_cast<qsizetype>(protocol::TransferID{}.size()) +
-                        2 * static_cast<qsizetype>(sizeof(std::uint64_t)) + 1 + 32;
-                    ValidateSize(data, header + 16 + 32, header + offer_size + 16 + 32);
+                        2 * static_cast<qsizetype>(sizeof(std::uint64_t)) + 1;
+                    ValidateSize(data, header + 16, header + offer_size + 16);
                     const auto control = static_cast<quint8>(data[0]);
-                    if ((control == 0 && data.size() != header + offer_size + 32 && data.size() != header + offer_size + 16 + 32) ||
-                        ((control == 1 || control == 2) && data.size() != header + 16 + 32) || control > 2) {
+                    if ((control == 0 && data.size() != header + offer_size && data.size() != header + offer_size + 16) ||
+                        ((control == 1 || control == 2) && data.size() != header + 16) || control > 2) {
                         throw std::invalid_argument("invalid control msg size or type");
                     }
                     if (control == 0) {
-                        if (const auto [msg_header, tag] = protocol::DecodeSecureMessage(Bytes(data.sliced(header, data.size() - header - 32))); msg_header.session_id != message.session_id) {
+                        if (const auto [msg_header] = protocol::DecodeSecureMessage(Bytes(data.sliced(header, data.size() - header))); msg_header.session_id != message.session_id) {
                             throw std::invalid_argument("session id mismatch");
                         }
                     }

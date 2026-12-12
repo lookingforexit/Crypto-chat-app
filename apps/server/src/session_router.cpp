@@ -38,13 +38,13 @@ namespace server {
 
         if (type == network::MessageType::PublishChunk) {
             id = network::DecodeChunkMessage(message.payload).session_id;
-        } else if (type == network::MessageType::KeyExchange || type == network::MessageType::KeyConfirmation ||
+        } else if (type == network::MessageType::KeyExchange ||
                    type == network::MessageType::Control) {
             const auto [session_id, data] = network::DecodeSessionMessage(type, message.payload);
             id = session_id;
             const auto&[initiator, responder] = FindSession(id, sender);
 
-            if (type == network::MessageType::KeyExchange || type == network::MessageType::KeyConfirmation) {
+            if (type == network::MessageType::KeyExchange) {
                 const auto expected = sender == initiator ? 0 : 1;
 
                 if (static_cast<quint8>(data[0]) != expected) {

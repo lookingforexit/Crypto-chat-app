@@ -19,11 +19,7 @@ namespace protocol {
 
     struct SecureMessage {
         SecureMessageHeader header;
-        std::array<std::byte, 32> tag{};
     };
-
-    [[nodiscard]]
-    std::vector<std::byte> EncodeAuthenticatedHeader(const SecureMessageHeader& header);
 
     [[nodiscard]]
     std::vector<std::byte> EncodeSecureMessage(const SecureMessage& msg);

@@ -24,43 +24,27 @@ SessionParams Params() {
         crypto::padding::PaddingMode::PKCS7};
 }
 bool DirectionsMatch(const protocol::SessionKeys& a, const protocol::SessionKeys& b) {
-    return a.send_encryption == b.receive_encryption && a.receive_encryption == b.send_encryption &&
-           a.send_mac == b.receive_mac && a.receive_mac == b.send_mac;
+    return a.encryption == b.encryption;
 }
 void ExpectDirections(const protocol::SessionKeys& a, const protocol::SessionKeys& b) {
-    EXPECT_EQ(a.send_encryption,b.receive_encryption);
-    EXPECT_EQ(a.receive_encryption,b.send_encryption);
-    EXPECT_EQ(a.send_mac,b.receive_mac);
-    EXPECT_EQ(a.receive_mac,b.send_mac);
+    EXPECT_EQ(a.encryption, b.encryption);
 }
 void ExpectSameKeys(const protocol::SessionKeys& a, const protocol::SessionKeys& b) {
-    EXPECT_EQ(a.send_encryption,b.send_encryption);
-    EXPECT_EQ(a.receive_encryption,b.receive_encryption);
-    EXPECT_EQ(a.send_mac,b.send_mac);
-    EXPECT_EQ(a.receive_mac,b.receive_mac);
+    EXPECT_EQ(a.encryption, b.encryption);
 }
 void ExpectUnavailable(const KeyExchangeSession& session, ExchangeState state) {
     EXPECT_EQ(session.State(), state);
     EXPECT_THROW((void)session.Keys(), std::logic_error);
 }
-void Confirm(KeyExchangeSession& a, KeyExchangeSession& b) {
-    ExpectUnavailable(a, ExchangeState::KeysDerived);
-    ExpectUnavailable(b, ExchangeState::KeysDerived);
-    const auto ca = a.CreateConfirmation();
-    const auto cb = b.CreateConfirmation();
-    ExpectUnavailable(a, ExchangeState::WaitingConfirmation);
-    ExpectUnavailable(b, ExchangeState::WaitingConfirmation);
-    a.AcceptConfirmation(cb);
-    EXPECT_EQ(a.State(), ExchangeState::Confirmed);
-    ExpectUnavailable(b, ExchangeState::WaitingConfirmation);
-    b.AcceptConfirmation(ca);
-    EXPECT_EQ(b.State(), ExchangeState::Confirmed);
+void ExpectReady(KeyExchangeSession& a, KeyExchangeSession& b) {
+    EXPECT_EQ(a.State(), ExchangeState::Ready);
+    EXPECT_EQ(b.State(), ExchangeState::Ready);
 }
 void Finish(KeyExchangeSession& a, KeyExchangeSession& b, const Bytes& request) {
     const auto response = b.AcceptRequest(request);
-    a.AcceptResponse(response); Confirm(a,b);
-    EXPECT_EQ(a.State(), ExchangeState::Confirmed);
-    EXPECT_EQ(b.State(), ExchangeState::Confirmed);
+    a.AcceptResponse(response); ExpectReady(a,b);
+    EXPECT_EQ(a.State(), ExchangeState::Ready);
+    EXPECT_EQ(b.State(), ExchangeState::Ready);
     ExpectDirections(a.Keys(), b.Keys());
 }
 static_assert(!std::is_copy_constructible_v<KeyExchangeSession>);
@@ -104,13 +88,13 @@ TEST_P(SessionExchange, AllSettingsAndStateTransitions) {
     EXPECT_EQ(req.session_params.cipher_mode,params.cipher_mode);
     EXPECT_EQ(req.session_params.padding_mode,params.padding_mode);
     const auto response = b.AcceptRequest(request);
-    EXPECT_EQ(b.State(),ExchangeState::KeysDerived);
+    EXPECT_EQ(b.State(),ExchangeState::Ready);
     ExpectUnavailable(a,ExchangeState::WaitingResponse);
     const auto res = protocol::DecodeKeyExchange(response);
     EXPECT_EQ(res.type,KeyExchangeType::Response); EXPECT_EQ(res.salt,req.salt);
-    a.AcceptResponse(response); Confirm(a,b);
-    EXPECT_EQ(a.State(),ExchangeState::Confirmed);
-    EXPECT_EQ(a.Keys().send_encryption.size(),size); EXPECT_EQ(a.Keys().receive_encryption.size(),size); ExpectDirections(a.Keys(), b.Keys());
+    a.AcceptResponse(response); ExpectReady(a,b);
+    EXPECT_EQ(a.State(),ExchangeState::Ready);
+    EXPECT_EQ(a.Keys().encryption.size(),size); EXPECT_EQ(a.Keys().encryption.size(),size); ExpectDirections(a.Keys(), b.Keys());
 }
 INSTANTIATE_TEST_SUITE_P(AllParameters, SessionExchange, testing::Combine(
     testing::Values(0,1),testing::Values(16u,24u,32u),testing::Range(0,7),testing::Range(0,4)));
@@ -128,17 +112,17 @@ TEST(SessionState, RejectsAllWrongOperationsWithoutChangingKeys) {
     EXPECT_THROW((void)b.AcceptRequest(request),std::logic_error);
     EXPECT_THROW((void)b.CreateRequest(),std::logic_error);
     EXPECT_THROW(b.AcceptResponse(response),std::logic_error);
-    ExpectUnavailable(b,ExchangeState::KeysDerived);
+    EXPECT_EQ(b.State(), ExchangeState::Ready);
     a.AcceptResponse(response);
     EXPECT_THROW(a.AcceptResponse(response),std::logic_error);
-    Confirm(a,b);
+    ExpectReady(a,b);
     const auto ak=a.Keys(),bk=b.Keys();
     EXPECT_THROW((void)a.CreateRequest(),std::logic_error);
     EXPECT_THROW((void)a.AcceptRequest(request),std::logic_error);
     EXPECT_THROW(a.AcceptResponse(response),std::logic_error);
     EXPECT_THROW((void)b.AcceptRequest(request),std::logic_error);
     ExpectSameKeys(a.Keys(),ak);ExpectSameKeys(b.Keys(),bk);
-    EXPECT_EQ(a.State(),ExchangeState::Confirmed);EXPECT_EQ(b.State(),ExchangeState::Confirmed);
+    EXPECT_EQ(a.State(),ExchangeState::Ready);EXPECT_EQ(b.State(),ExchangeState::Ready);
 }
 class SessionMismatch : public testing::TestWithParam<std::tuple<bool,unsigned>> {};
 TEST_P(SessionMismatch, RejectsValidButUnexpectedParametersAndAllowsRetry) {
@@ -157,7 +141,7 @@ TEST_P(SessionMismatch, RejectsValidButUnexpectedParametersAndAllowsRetry) {
     if (response_side) {
         EXPECT_THROW(a.AcceptResponse(bad),std::invalid_argument);
         ExpectUnavailable(a,ExchangeState::WaitingResponse);
-        a.AcceptResponse(valid); Confirm(a,b); ExpectDirections(a.Keys(), b.Keys());
+        a.AcceptResponse(valid); ExpectReady(a,b); ExpectDirections(a.Keys(), b.Keys());
     } else {
         EXPECT_THROW((void)b.AcceptRequest(bad),std::invalid_argument);
         ExpectUnavailable(b,ExchangeState::Created); Finish(a,b,request);
@@ -183,7 +167,7 @@ TEST(SessionValidation, WrongMessageTypeAndEveryInvalidHeaderField) {
         EXPECT_THROW(a.AcceptResponse(bad),std::invalid_argument);
         ExpectUnavailable(a,ExchangeState::WaitingResponse);
     }
-    a.AcceptResponse(response); Confirm(a,b);ExpectDirections(a.Keys(), b.Keys());
+    a.AcceptResponse(response); ExpectReady(a,b);ExpectDirections(a.Keys(), b.Keys());
 }
 TEST(SessionValidation, EveryTruncatedLengthAndTrailingBytesPreserveState) {
     KeyExchangeSession a(Role::Initiator, Params(), protocol::SessionID{}),b(Role::Responder, Params(), protocol::SessionID{});
@@ -203,7 +187,7 @@ TEST(SessionValidation, EveryTruncatedLengthAndTrailingBytesPreserveState) {
     }
     extended=response;extended.insert(extended.end(),response.begin(),response.end());
     EXPECT_THROW(a.AcceptResponse(extended),std::invalid_argument);
-    a.AcceptResponse(response); Confirm(a,b);ExpectDirections(a.Keys(), b.Keys());
+    a.AcceptResponse(response); ExpectReady(a,b);ExpectDirections(a.Keys(), b.Keys());
 }
 TEST(SessionValidation, EverySaltBitIsCheckedAndRetryRemainsPossible) {
     KeyExchangeSession a(Role::Initiator, Params(), protocol::SessionID{}),b(Role::Responder, Params(), protocol::SessionID{});
@@ -215,7 +199,7 @@ TEST(SessionValidation, EverySaltBitIsCheckedAndRetryRemainsPossible) {
         EXPECT_THROW(a.AcceptResponse(protocol::EncodeKeyExchange(msg)),std::invalid_argument);
         ExpectUnavailable(a,ExchangeState::WaitingResponse);
     }
-    a.AcceptResponse(response); Confirm(a,b);ExpectDirections(a.Keys(), b.Keys());
+    a.AcceptResponse(response); ExpectReady(a,b);ExpectDirections(a.Keys(), b.Keys());
 }
 class SessionPublicKey : public testing::TestWithParam<std::tuple<bool,int>> {};
 TEST_P(SessionPublicKey, RejectsInvalidPeerKeyAndPreservesState) {
@@ -233,7 +217,7 @@ TEST_P(SessionPublicKey, RejectsInvalidPeerKeyAndPreservesState) {
     if(response_side) {
         EXPECT_THROW(a.AcceptResponse(bad),std::invalid_argument);
         ExpectUnavailable(a,ExchangeState::WaitingResponse);
-        a.AcceptResponse(valid); Confirm(a,b);ExpectDirections(a.Keys(), b.Keys());
+        a.AcceptResponse(valid); ExpectReady(a,b);ExpectDirections(a.Keys(), b.Keys());
     } else {
         EXPECT_THROW((void)b.AcceptRequest(bad),std::invalid_argument);
         ExpectUnavailable(b,ExchangeState::Created);Finish(a,b,request);
@@ -250,7 +234,7 @@ TEST(SessionOwnership, ConstructorCopiesParametersAndInputsAreNotModified) {
     auto response=b.AcceptRequest(std::span(storage).subspan(1,request.size()));
     EXPECT_EQ(storage,before);EXPECT_EQ(request,original);
     const auto saved_response=response;
-    a.AcceptResponse(response); Confirm(a,b);EXPECT_EQ(response,saved_response);
+    a.AcceptResponse(response); ExpectReady(a,b);EXPECT_EQ(response,saved_response);
     const auto key=a.Keys();
     request.assign(request.size(),std::byte{0});response.assign(response.size(),std::byte{0});
     ExpectSameKeys(a.Keys(), key);ExpectDirections(a.Keys(), b.Keys());
@@ -275,7 +259,7 @@ TEST_P(SessionCipher, DerivedKeyEncryptsAndDecryptsBlocks) {
         if(alg==0)return std::make_unique<crypto::cipher::RC6>();
         return std::make_unique<crypto::cipher::Camellia>();
     };
-    auto sender=make_cipher(),receiver=make_cipher();sender->SetKey(a.Keys().send_encryption);receiver->SetKey(b.Keys().receive_encryption);
+    auto sender=make_cipher(),receiver=make_cipher();sender->SetKey(a.Keys().encryption);receiver->SetKey(b.Keys().encryption);
     for(unsigned n=0;n<16;++n) {
         Bytes block(16);for(unsigned i=0;i<16;++i)block[i]=static_cast<std::byte>((n*31+i)&255);
         EXPECT_EQ(receiver->DecryptBlock(sender->EncryptBlock(block)),block);
@@ -286,8 +270,8 @@ TEST(SessionConcurrency, SeparateSessionsCanExchangeInParallel) {
     std::vector<std::future<bool>> jobs;
     for(int i=0;i<4;++i)jobs.push_back(std::async(std::launch::async,[] {
         KeyExchangeSession a(Role::Initiator, Params(), protocol::SessionID{}),b(Role::Responder, Params(), protocol::SessionID{});
-        a.AcceptResponse(b.AcceptRequest(a.CreateRequest())); Confirm(a,b);
-        return a.State()==ExchangeState::Confirmed&&DirectionsMatch(a.Keys(),b.Keys());
+        a.AcceptResponse(b.AcceptRequest(a.CreateRequest())); ExpectReady(a,b);
+        return a.State()==ExchangeState::Ready&&DirectionsMatch(a.Keys(),b.Keys());
     }));
     for(auto& job:jobs)EXPECT_TRUE(job.get());
 }

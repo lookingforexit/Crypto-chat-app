@@ -17,14 +17,10 @@ namespace {
         return {algorithm, key_size, mode, crypto::padding::PaddingMode::PKCS7};
     }
 
-    void Confirm(client::SecureChatSession& alice, client::SecureChatSession& bob) {
+    void Exchange(client::SecureChatSession& alice, client::SecureChatSession& bob) {
         const auto request = alice.CreateRequest();
         const auto response = bob.AcceptRequest(request);
         alice.AcceptResponse(response);
-        const auto first = alice.CreateConfirmation();
-        const auto second = bob.CreateConfirmation();
-        alice.AcceptConfirmation(second);
-        bob.AcceptConfirmation(first);
     }
 
     std::string Data(std::size_t size) {
@@ -90,7 +86,7 @@ TEST_P(SecureChatCiphers, BidirectionalFileTransfer) {
     const auto params = Params(algorithm, mode, key_size);
     client::SecureChatSession alice(protocol::Role::Initiator, params, {});
     client::SecureChatSession bob(protocol::Role::Responder, params, {});
-    Confirm(alice, bob);
+    Exchange(alice, bob);
 
     for (const bool reverse : {false, true}) {
         auto& sender = reverse ? bob : alice;
@@ -132,29 +128,21 @@ INSTANTIATE_TEST_SUITE_P(AllParameters, SecureChatCiphers,
             crypto::modes::CipherMode::RandomDelta),
         testing::Values(std::size_t{16}, std::size_t{24}, std::size_t{32})));
 
-TEST_F(SecureChatTest, RequiresConfirmedExchange) {
+TEST_F(SecureChatTest, RequiresCompletedExchange) {
     client::SecureChatSession alice(protocol::Role::Initiator, Params(), {});
     client::SecureChatSession bob(protocol::Role::Responder, Params(), {});
     std::istringstream input("hello");
     auto encrypted = File("encrypted");
     EXPECT_THROW((void)alice.PrepareTransfer(input, encrypted), std::logic_error);
-    const auto response = bob.AcceptRequest(alice.CreateRequest());
-    alice.AcceptResponse(response);
-    EXPECT_THROW((void)alice.PrepareTransfer(input, encrypted), std::logic_error);
-    EXPECT_THROW((void)bob.AcceptControl({}), std::logic_error);
-    const auto first = alice.CreateConfirmation();
-    const auto second = bob.CreateConfirmation();
-    EXPECT_THROW((void)alice.PrepareTransfer(input, encrypted), std::logic_error);
-    alice.AcceptConfirmation(second);
-    bob.AcceptConfirmation(first);
-    EXPECT_EQ(alice.State(), protocol::ExchangeState::Confirmed);
+    alice.AcceptResponse(bob.AcceptRequest(alice.CreateRequest()));
+    EXPECT_EQ(alice.State(), protocol::ExchangeState::Ready);
     EXPECT_NO_THROW((void)alice.PrepareTransfer(input, encrypted));
 }
 
 TEST_F(SecureChatTest, QueuesGapsAndProcessesCancelInOrder) {
     client::SecureChatSession alice(protocol::Role::Initiator, Params(), {});
     client::SecureChatSession bob(protocol::Role::Responder, Params(), {});
-    Confirm(alice, bob);
+    Exchange(alice, bob);
     std::istringstream first("first");
     std::istringstream second("second");
     auto file1 = File("first");
@@ -190,7 +178,7 @@ TEST_F(SecureChatTest, QueuesGapsAndProcessesCancelInOrder) {
 TEST_F(SecureChatTest, ReceiverCanCancelTransfer) {
     client::SecureChatSession alice(protocol::Role::Initiator, Params(), {});
     client::SecureChatSession bob(protocol::Role::Responder, Params(), {});
-    Confirm(alice, bob);
+    Exchange(alice, bob);
     std::istringstream input("hello");
     auto encrypted = File("encrypted");
     const auto id = OfferID(bob.AcceptControl(alice.PrepareTransfer(input, encrypted)));
@@ -200,42 +188,10 @@ TEST_F(SecureChatTest, ReceiverCanCancelTransfer) {
     EXPECT_TRUE(alice.AcceptControl(cancel).empty());
 }
 
-TEST_F(SecureChatTest, AuthenticationFailureDoesNotReleasePlaintext) {
-    client::SecureChatSession alice(protocol::Role::Initiator, Params(), {});
-    client::SecureChatSession bob(protocol::Role::Responder, Params(), {});
-    Confirm(alice, bob);
-    std::istringstream input(Data(3000));
-    auto encrypted = File("encrypted");
-    auto received = File("received");
-    const auto offer = alice.PrepareTransfer(input, encrypted);
-    auto corrupt_offer = offer;
-    corrupt_offer[20] ^= std::byte{1};
-    EXPECT_THROW((void)bob.AcceptControl(corrupt_offer), std::invalid_argument);
-    EXPECT_THROW((void)alice.AcceptControl(offer), std::invalid_argument);
-    const auto id = OfferID(bob.AcceptControl(offer));
-    bob.StartReceive(id, received);
-    std::ostringstream output;
-    EXPECT_THROW(bob.DecryptTransfer(id, output), std::logic_error);
-    EXPECT_TRUE(output.str().empty());
-    bool changed = false;
-
-    while (auto chunk = alice.NextChunk(id)) {
-        if (!changed) {
-            chunk->data[0] ^= std::byte{1};
-            changed = true;
-        }
-
-        bob.AcceptChunk(*chunk);
-    }
-
-    EXPECT_THROW(bob.DecryptTransfer(id, output), std::invalid_argument);
-    EXPECT_TRUE(output.str().empty());
-}
-
 TEST_F(SecureChatTest, CancelledPreparationDoesNotLeaveControlGap) {
     client::SecureChatSession alice(protocol::Role::Initiator, Params(), {});
     client::SecureChatSession bob(protocol::Role::Responder, Params(), {});
-    Confirm(alice, bob);
+    Exchange(alice, bob);
     std::istringstream input("hello");
     auto encrypted = File("encrypted");
     std::atomic_bool cancel{true};
@@ -261,7 +217,7 @@ TEST_F(SecureChatTest, CancelledPreparationDoesNotLeaveControlGap) {
 TEST_F(SecureChatTest, LimitsAndInvalidStreamsDoNotCreateOffers) {
     client::SecureChatSession alice(protocol::Role::Initiator, Params(), {}, 32);
     client::SecureChatSession bob(protocol::Role::Responder, Params(), {}, 32);
-    Confirm(alice, bob);
+    Exchange(alice, bob);
     std::istringstream input(Data(33));
     auto encrypted = File("encrypted");
     EXPECT_THROW((void)alice.PrepareTransfer(input, encrypted), std::length_error);
@@ -282,16 +238,12 @@ TEST_F(SecureChatTest, LimitsAndInvalidStreamsDoNotCreateOffers) {
 }
 
 namespace {
-    std::unique_ptr<protocol::KeyExchangeSession> ConfirmPeer(
+    std::unique_ptr<protocol::KeyExchangeSession> ExchangePeer(
         client::SecureChatSession& receiver,
         protocol::SessionParams params
     ) {
         auto peer = std::make_unique<protocol::KeyExchangeSession>(protocol::Role::Initiator, params, protocol::SessionID{});
         peer->AcceptResponse(receiver.AcceptRequest(peer->CreateRequest()));
-        const auto first = peer->CreateConfirmation();
-        const auto second = receiver.CreateConfirmation();
-        peer->AcceptConfirmation(second);
-        receiver.AcceptConfirmation(first);
 
         return peer;
     }
@@ -323,10 +275,10 @@ namespace {
     };
 }
 
-TEST_F(SecureChatTest, RejectsAuthenticatedInvalidIVSizeSequenceAndLimits) {
+TEST_F(SecureChatTest, RejectsInvalidIVSizeSequenceAndLimits) {
     for (int change = 0; change < 5; ++change) {
         client::SecureChatSession receiver(protocol::Role::Responder, Params(), {}, 1024);
-        const auto peer = ConfirmPeer(receiver, Params());
+        const auto peer = ExchangePeer(receiver, Params());
         auto msg = PeerOffer(0);
         auto& offer = std::get<protocol::TransferOffer>(msg.payload).message;
 
@@ -338,38 +290,38 @@ TEST_F(SecureChatTest, RejectsAuthenticatedInvalidIVSizeSequenceAndLimits) {
             case 4: msg.sequence = std::numeric_limits<std::uint64_t>::max(); break;
         }
 
-        const auto data = protocol::EncodeControlMessage(msg, peer->Keys().send_mac);
+        const auto data = protocol::EncodeControlMessage(msg);
         EXPECT_THROW((void)receiver.AcceptControl(data), std::invalid_argument);
     }
 }
 
-TEST_F(SecureChatTest, RejectsAuthenticatedMessageSequenceReuse) {
+TEST_F(SecureChatTest, RejectsMessageSequenceReuse) {
     client::SecureChatSession receiver(protocol::Role::Responder, Params(), {});
-    const auto peer = ConfirmPeer(receiver, Params());
-    const auto first = protocol::EncodeControlMessage(PeerOffer(0), peer->Keys().send_mac);
+    const auto peer = ExchangePeer(receiver, Params());
+    const auto first = protocol::EncodeControlMessage(PeerOffer(0));
     ASSERT_EQ(receiver.AcceptControl(first).size(), 1u);
     auto repeated = PeerOffer(1);
     std::get<protocol::TransferOffer>(repeated.payload).message.header.sequence = 0;
-    EXPECT_THROW((void)receiver.AcceptControl(protocol::EncodeControlMessage(repeated, peer->Keys().send_mac)),
+    EXPECT_THROW((void)receiver.AcceptControl(protocol::EncodeControlMessage(repeated)),
                  std::invalid_argument);
 }
 
 TEST_F(SecureChatTest, RejectsConflictingQueuedControl) {
     client::SecureChatSession receiver(protocol::Role::Responder, Params(), {});
-    const auto peer = ConfirmPeer(receiver, Params());
+    const auto peer = ExchangePeer(receiver, Params());
     auto msg = PeerOffer(1);
-    EXPECT_TRUE(receiver.AcceptControl(protocol::EncodeControlMessage(msg, peer->Keys().send_mac)).empty());
+    EXPECT_TRUE(receiver.AcceptControl(protocol::EncodeControlMessage(msg)).empty());
     std::get<protocol::TransferOffer>(msg.payload).message.header.iv[0] ^= std::byte{1};
-    EXPECT_THROW((void)receiver.AcceptControl(protocol::EncodeControlMessage(msg, peer->Keys().send_mac)),
+    EXPECT_THROW((void)receiver.AcceptControl(protocol::EncodeControlMessage(msg)),
                  std::invalid_argument);
     EXPECT_EQ(receiver.MissingControlSequence(), 0u);
-    EXPECT_EQ(receiver.AcceptControl(protocol::EncodeControlMessage(PeerOffer(0), peer->Keys().send_mac)).size(), 2u);
+    EXPECT_EQ(receiver.AcceptControl(protocol::EncodeControlMessage(PeerOffer(0))).size(), 2u);
 }
 
 TEST_F(SecureChatTest, MidPreparationCancelBurnsMessageNumberButNotControlNumber) {
     client::SecureChatSession alice(protocol::Role::Initiator, Params(), {});
     client::SecureChatSession bob(protocol::Role::Responder, Params(), {});
-    Confirm(alice, bob);
+    Exchange(alice, bob);
     std::atomic_bool cancel{false};
     CancellingBuffer buffer(Data(200000), cancel);
     std::istream source(&buffer);
@@ -386,11 +338,11 @@ TEST_F(SecureChatTest, MidPreparationCancelBurnsMessageNumberButNotControlNumber
 
 TEST_F(SecureChatTest, InvalidQueuedOfferDoesNotPartiallyApplyBatch) {
     client::SecureChatSession receiver(protocol::Role::Responder, Params(), {});
-    const auto peer = ConfirmPeer(receiver, Params());
+    const auto peer = ExchangePeer(receiver, Params());
     const auto first = PeerOffer(0);
     auto invalid = PeerOffer(1, 0);
-    EXPECT_TRUE(receiver.AcceptControl(protocol::EncodeControlMessage(invalid, peer->Keys().send_mac)).empty());
-    const auto first_bytes = protocol::EncodeControlMessage(first, peer->Keys().send_mac);
+    EXPECT_TRUE(receiver.AcceptControl(protocol::EncodeControlMessage(invalid)).empty());
+    const auto first_bytes = protocol::EncodeControlMessage(first);
     EXPECT_THROW((void)receiver.AcceptControl(first_bytes), std::invalid_argument);
     auto output = File("output");
     const auto id = std::get<protocol::TransferOffer>(first.payload).message.header.transfer_id;
@@ -400,30 +352,10 @@ TEST_F(SecureChatTest, InvalidQueuedOfferDoesNotPartiallyApplyBatch) {
     EXPECT_NO_THROW(receiver.StartReceive(id, output));
 }
 
-TEST_F(SecureChatTest, SeparateMessageKeysChangeECBOutput) {
-    const auto params = Params(crypto::Algorithm::RC6, crypto::modes::CipherMode::ECB);
-    client::SecureChatSession alice(protocol::Role::Initiator, params, {});
-    client::SecureChatSession bob(protocol::Role::Responder, params, {});
-    Confirm(alice, bob);
-    std::istringstream first("same message");
-    std::istringstream second("same message");
-    auto file1 = File("first");
-    auto file2 = File("second");
-    const auto events1 = bob.AcceptControl(alice.PrepareTransfer(first, file1));
-    const auto events2 = bob.AcceptControl(alice.PrepareTransfer(second, file2));
-    const auto chunk1 = alice.NextChunk(OfferID(events1));
-    const auto chunk2 = alice.NextChunk(OfferID(events2));
-    ASSERT_TRUE(chunk1);
-    ASSERT_TRUE(chunk2);
-    EXPECT_NE(chunk1->data, chunk2->data);
-    EXPECT_NE(chunk1->transfer_id, chunk2->transfer_id);
-    EXPECT_EQ(std::get<protocol::TransferOffer>(events2[0].payload).message.header.sequence, 1u);
-}
-
 TEST_F(SecureChatTest, ActiveTransfersAreBoundedAndCancelReleasesSlot) {
     client::SecureChatSession alice(protocol::Role::Initiator, Params(), {});
     client::SecureChatSession bob(protocol::Role::Responder, Params(), {});
-    Confirm(alice, bob);
+    Exchange(alice, bob);
     std::array<std::fstream, 8> files;
     std::array<protocol::TransferID, 8> ids{};
 
@@ -443,7 +375,7 @@ TEST_F(SecureChatTest, ActiveTransfersAreBoundedAndCancelReleasesSlot) {
 TEST_F(SecureChatTest, ResendHistoryIsBounded) {
     client::SecureChatSession alice(protocol::Role::Initiator, Params(), {});
     client::SecureChatSession bob(protocol::Role::Responder, Params(), {});
-    Confirm(alice, bob);
+    Exchange(alice, bob);
     std::vector<std::byte> last;
 
     for (std::size_t i = 0; i < 33; ++i) {
@@ -461,7 +393,7 @@ TEST_F(SecureChatTest, ResendHistoryIsBounded) {
 TEST_F(SecureChatTest, SimultaneousGapsAreRecoveredWithoutWaitingForNormalQueue) {
     client::SecureChatSession alice(protocol::Role::Initiator, Params(), {});
     client::SecureChatSession bob(protocol::Role::Responder, Params(), {});
-    Confirm(alice, bob);
+    Exchange(alice, bob);
     EXPECT_FALSE(alice.CreateResendRequest());
     std::array<std::fstream, 4> files;
     std::array<std::vector<std::byte>, 4> offers;
@@ -506,7 +438,7 @@ TEST_F(SecureChatTest, SimultaneousGapsAreRecoveredWithoutWaitingForNormalQueue)
 TEST_F(SecureChatTest, DuplicateRequestsAreIgnoredAndLostRepliesCanBeRequestedAgain) {
     client::SecureChatSession alice(protocol::Role::Initiator, Params(), {});
     client::SecureChatSession bob(protocol::Role::Responder, Params(), {});
-    Confirm(alice, bob);
+    Exchange(alice, bob);
     std::array<std::fstream, 3> files;
     std::array<std::vector<std::byte>, 3> offers;
 
@@ -520,7 +452,7 @@ TEST_F(SecureChatTest, DuplicateRequestsAreIgnoredAndLostRepliesCanBeRequestedAg
     auto request = bob.CreateResendRequest();
     ASSERT_TRUE(request);
     auto corrupt = *request;
-    corrupt.back() ^= std::byte{1};
+    corrupt.pop_back();
     EXPECT_THROW((void)alice.AcceptControl(corrupt), std::invalid_argument);
     EXPECT_FALSE(alice.IsClosed());
     EXPECT_TRUE(alice.TakeResentControls().empty());
@@ -543,7 +475,7 @@ TEST_F(SecureChatTest, DuplicateRequestsAreIgnoredAndLostRepliesCanBeRequestedAg
 
 TEST_F(SecureChatTest, MissingHistoryClosesSessionAndDropsActiveTransfers) {
     client::SecureChatSession session(protocol::Role::Responder, Params(), {});
-    const auto peer = ConfirmPeer(session, Params());
+    const auto peer = ExchangePeer(session, Params());
     std::vector<std::byte> last_offer;
     auto file = File("ciphertext");
 
@@ -552,7 +484,7 @@ TEST_F(SecureChatTest, MissingHistoryClosesSessionAndDropsActiveTransfers) {
         file = File("ciphertext");
         std::istringstream input("hello");
         last_offer = session.PrepareTransfer(input, file);
-        const auto msg = protocol::DecodeControlMessage(last_offer, {}, peer->Keys().receive_mac);
+        const auto msg = protocol::DecodeControlMessage(last_offer, {});
         const auto id = std::get<protocol::TransferOffer>(msg.payload).message.header.transfer_id;
 
         if (i != 64) {
@@ -561,7 +493,7 @@ TEST_F(SecureChatTest, MissingHistoryClosesSessionAndDropsActiveTransfers) {
     }
 
     protocol::ControlMessage request{{}, 0, protocol::ResendRequest{0, 1}};
-    const auto encoded = protocol::EncodeControlMessage(request, peer->Keys().send_mac);
+    const auto encoded = protocol::EncodeControlMessage(request);
     EXPECT_THROW((void)session.AcceptControl(encoded), std::runtime_error);
     EXPECT_TRUE(session.IsClosed());
     EXPECT_FALSE(session.MissingControlSequence());
@@ -578,14 +510,14 @@ TEST_F(SecureChatTest, MissingHistoryClosesSessionAndDropsActiveTransfers) {
 
 TEST_F(SecureChatTest, ResendRequestIDsAllowReorderingAndHaveBoundedReplayWindow) {
     client::SecureChatSession session(protocol::Role::Responder, Params(), {});
-    const auto peer = ConfirmPeer(session, Params());
+    const auto peer = ExchangePeer(session, Params());
     std::istringstream input("hello");
     auto encrypted = File("encrypted");
     const auto offer = session.PrepareTransfer(input, encrypted);
 
     for (const auto sequence : {2u, 0u, 66u}) {
         protocol::ControlMessage request{{}, sequence, protocol::ResendRequest{0, 0}};
-        const auto encoded = protocol::EncodeControlMessage(request, peer->Keys().send_mac);
+        const auto encoded = protocol::EncodeControlMessage(request);
         EXPECT_TRUE(session.AcceptControl(encoded).empty());
         const auto replies = session.TakeResentControls();
         ASSERT_EQ(replies.size(), 1u);
@@ -595,28 +527,28 @@ TEST_F(SecureChatTest, ResendRequestIDsAllowReorderingAndHaveBoundedReplayWindow
     }
 
     protocol::ControlMessage old{{}, 1, protocol::ResendRequest{0, 0}};
-    EXPECT_TRUE(session.AcceptControl(protocol::EncodeControlMessage(old, peer->Keys().send_mac)).empty());
+    EXPECT_TRUE(session.AcceptControl(protocol::EncodeControlMessage(old)).empty());
     EXPECT_TRUE(session.TakeResentControls().empty());
     old.sequence = std::numeric_limits<std::uint64_t>::max();
-    EXPECT_THROW((void)session.AcceptControl(protocol::EncodeControlMessage(old, peer->Keys().send_mac)),
+    EXPECT_THROW((void)session.AcceptControl(protocol::EncodeControlMessage(old)),
                  std::invalid_argument);
     EXPECT_FALSE(session.IsClosed());
 }
 
 TEST_F(SecureChatTest, ResendReplyQueueIsBoundedAndCanBeDrained) {
     client::SecureChatSession session(protocol::Role::Responder, Params(), {});
-    const auto peer = ConfirmPeer(session, Params());
+    const auto peer = ExchangePeer(session, Params());
     std::istringstream input("hello");
     auto encrypted = File("encrypted");
     const auto offer = session.PrepareTransfer(input, encrypted);
 
     for (std::uint64_t sequence = 0; sequence < 64; ++sequence) {
         protocol::ControlMessage request{{}, sequence, protocol::ResendRequest{0, 0}};
-        EXPECT_TRUE(session.AcceptControl(protocol::EncodeControlMessage(request, peer->Keys().send_mac)).empty());
+        EXPECT_TRUE(session.AcceptControl(protocol::EncodeControlMessage(request)).empty());
     }
 
     protocol::ControlMessage next{{}, 64, protocol::ResendRequest{0, 0}};
-    const auto data = protocol::EncodeControlMessage(next, peer->Keys().send_mac);
+    const auto data = protocol::EncodeControlMessage(next);
     EXPECT_THROW((void)session.AcceptControl(data), std::length_error);
     EXPECT_FALSE(session.IsClosed());
     const auto replies = session.TakeResentControls();
@@ -630,7 +562,7 @@ TEST_F(SecureChatTest, ResendReplyQueueIsBoundedAndCanBeDrained) {
     EXPECT_EQ(session.TakeResentControls().size(), 1u);
 }
 
-TEST_F(SecureChatTest, ResendRequiresConfirmedSession) {
+TEST_F(SecureChatTest, ResendRequiresReadySession) {
     client::SecureChatSession session(protocol::Role::Responder, Params(), {});
     EXPECT_THROW((void)session.CreateResendRequest(), std::logic_error);
     EXPECT_THROW((void)session.TakeResentControls(), std::logic_error);

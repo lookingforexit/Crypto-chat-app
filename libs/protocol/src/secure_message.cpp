@@ -2,13 +2,10 @@
 
 #include <algorithm>
 #include <stdexcept>
-#include <string_view>
 
 namespace protocol {
     namespace {
         inline constexpr std::size_t kHeaderSize = sizeof(SessionID) + sizeof(TransferID) + 2 * sizeof(std::uint64_t) + sizeof(std::byte);
-        inline constexpr std::size_t kTagSize = 32;
-        inline constexpr std::string_view kMacDomain = "CryptoChat/secure-msg";
 
         void ValidateIVSize(std::size_t size) {
             if (size != 0 && size != 16) {
@@ -27,7 +24,7 @@ namespace protocol {
             for (const auto byte : bytes) {
                 result = (result << 8) | std::to_integer<std::uint64_t>(byte);
             }
-            
+
             return result;
         }
 
@@ -41,37 +38,25 @@ namespace protocol {
             AppendUint64(result, header.ciphertext_size);
             result.push_back(static_cast<std::byte>(header.iv.size()));
             result.insert(result.end(), header.iv.begin(), header.iv.end());
-            
+
             return result;
         }
     }
 
-    std::vector<std::byte> EncodeAuthenticatedHeader(const SecureMessageHeader& header) {
-        const auto encoded = EncodeHeader(header);
-        const auto domain = std::as_bytes(std::span(kMacDomain.data(), kMacDomain.size()));
-        std::vector<std::byte> result;
-        result.reserve(domain.size() + encoded.size());
-        result.insert(result.end(), domain.begin(), domain.end());
-        result.insert(result.end(), encoded.begin(), encoded.end());
-        
-        return result;
-    }
-
     std::vector<std::byte> EncodeSecureMessage(const SecureMessage& msg) {
         auto result = EncodeHeader(msg.header);
-        result.insert(result.end(), msg.tag.begin(), msg.tag.end());
-        
+
         return result;
     }
 
     SecureMessage DecodeSecureMessage(std::span<const std::byte> data) {
-        if (data.size() < kHeaderSize + kTagSize ||
-            data.size() > kHeaderSize + 16 + kTagSize) {
+        if (data.size() < kHeaderSize ||
+            data.size() > kHeaderSize + 16) {
             throw std::invalid_argument("invalid secure msg size");
         }
         const auto iv_size = std::to_integer<std::size_t>(data[48]);
         ValidateIVSize(iv_size);
-        if (data.size() != kHeaderSize + iv_size + kTagSize) {
+        if (data.size() != kHeaderSize + iv_size) {
             throw std::invalid_argument("secure msg size mismatch");
         }
 
@@ -82,8 +67,7 @@ namespace protocol {
         msg.header.ciphertext_size = ReadUint64(data.subspan(40, 8));
         const auto iv = data.subspan(kHeaderSize, iv_size);
         msg.header.iv.assign(iv.begin(), iv.end());
-        std::copy_n(data.begin() + kHeaderSize + iv_size, kTagSize, msg.tag.begin());
-        
+
         return msg;
     }
 }

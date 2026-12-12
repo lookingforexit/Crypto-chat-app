@@ -3,17 +3,13 @@
 
 #include <array>
 #include <cstddef>
-#include <cstdint>
 #include <string>
 #include <string_view>
 
 namespace server {
-    inline constexpr std::uint32_t kPasswordIterations = 600'000;
-
     struct PasswordHash {
         std::array<std::byte, 16> salt{};
         std::array<std::byte, 32> digest{};
-        std::uint32_t iterations = kPasswordIterations;
     };
 
     [[nodiscard]]

@@ -2,21 +2,11 @@
 
 #include <algorithm>
 #include <stdexcept>
-#include <string_view>
-
-#include "crypto/key_derivation.hpp"
 
 namespace protocol {
     namespace {
         inline constexpr std::size_t kHeaderSize = sizeof(std::byte) + SessionID{}.size() + sizeof(std::uint64_t);
-        inline constexpr std::size_t kTagSize = 32;
-        inline constexpr std::size_t kMaxPayloadSize = sizeof(SessionID) + sizeof(TransferID) + 2 * sizeof(std::uint64_t) + sizeof(std::byte) + 16 * sizeof(std::byte) + kTagSize;
-
-        void ValidateKey(std::span<const std::byte> key) {
-            if (key.size() != kTagSize) {
-                throw std::invalid_argument("invalid control MAC key size");
-            }
-        }
+        inline constexpr std::size_t kMaxPayloadSize = sizeof(SessionID) + sizeof(TransferID) + 2 * sizeof(std::uint64_t) + sizeof(std::byte) + 16 * sizeof(std::byte);
 
         void ValidateResend(const ResendRequest& request) {
             if (request.last_sequence < request.first_sequence ||
@@ -41,37 +31,11 @@ namespace protocol {
             return value;
         }
 
-        std::array<std::byte, 32> MakeTag(
-            std::span<const std::byte> key,
-            std::span<const std::byte> data
-        ) {
-            constexpr std::string_view label = "CryptoChat/control-msg";
-            crypto::HmacSha256Context mac(key);
-            mac.Update(std::as_bytes(std::span(label.data(), label.size())));
-            mac.Update(data);
-
-            return mac.Finalize();
-        }
-
-        bool EqualTags(
-            std::span<const std::byte> lhs,
-            std::span<const std::byte> rhs
-        ) {
-            std::uint32_t diff = 0;
-
-            for (std::size_t i = 0; i < kTagSize; ++i) {
-                diff |= std::to_integer<std::uint32_t>(lhs[i] ^ rhs[i]);
-            }
-
-            return diff == 0;
-        }
     }
 
     std::vector<std::byte> EncodeControlMessage(
-        const ControlMessage& msg,
-        std::span<const std::byte> mac_key
+        const ControlMessage& msg
     ) {
-        ValidateKey(mac_key);
 
         ControlMessageType type;
         std::vector<std::byte> payload;
@@ -96,36 +60,26 @@ namespace protocol {
         }
 
         std::vector<std::byte> data;
-        data.reserve(kHeaderSize + payload.size() + kTagSize);
+        data.reserve(kHeaderSize + payload.size());
         data.push_back(static_cast<std::byte>(type));
         data.insert(data.end(), msg.session_id.begin(), msg.session_id.end());
         AppendUint64(data, msg.sequence);
         data.insert(data.end(), payload.begin(), payload.end());
-
-        const auto tag = MakeTag(mac_key, data);
-        data.insert(data.end(), tag.begin(), tag.end());
 
         return data;
     }
 
     ControlMessage DecodeControlMessage(
         std::span<const std::byte> data,
-        const SessionID& expected_session_id,
-        std::span<const std::byte> mac_key
+        const SessionID& expected_session_id
     ) {
-        ValidateKey(mac_key);
 
-        if (data.size() < kHeaderSize + TransferID{}.size() + kTagSize ||
-            data.size() > kHeaderSize + kMaxPayloadSize + kTagSize) {
+        if (data.size() < kHeaderSize + TransferID{}.size() ||
+            data.size() > kHeaderSize + kMaxPayloadSize) {
             throw std::invalid_argument("invalid control msg size");
         }
 
-        const auto body = data.first(data.size() - kTagSize);
-        const auto expected_tag = MakeTag(mac_key, body);
-
-        if (!EqualTags(data.last(kTagSize), expected_tag)) {
-            throw std::invalid_argument("control authentication failed");
-        }
+        const auto body = data;
 
         ControlMessage msg{};
         std::copy_n(data.begin() + 1, msg.session_id.size(), msg.session_id.begin());

@@ -62,7 +62,7 @@ namespace server {
                     QSqlQuery query(database_);
                     Check(query.exec(QStringLiteral("SET statement_timeout = 5000")));
                     Check(query.exec(QStringLiteral("SET lock_timeout = 5000")));
-                    Check(query.exec(QStringLiteral("SELECT id, login, salt, password_hash, iterations FROM users LIMIT 0")));
+                    Check(query.exec(QStringLiteral("SELECT id, login, salt, password_hash FROM users LIMIT 0")));
                 } catch (...) {
                     Disconnect();
                     throw;
@@ -86,15 +86,14 @@ namespace server {
 
             std::optional<User> Register(const std::string& login, const std::string& password) {
                 RequireConnected();
-                const auto [salt, digest, iterations] = HashPassword(password);
+                const auto [salt, digest] = HashPassword(password);
                 QSqlQuery query(database_);
                 Check(query.prepare(QStringLiteral(
-                    "INSERT INTO users (login, salt, password_hash, iterations) VALUES (:login, :salt, :hash, :iterations) "
+                    "INSERT INTO users (login, salt, password_hash) VALUES (:login, :salt, :hash) "
                     "ON CONFLICT (login) DO NOTHING RETURNING id, login")));
                 query.bindValue(QStringLiteral(":login"), Text(login));
                 query.bindValue(QStringLiteral(":salt"), Bytes(salt));
                 query.bindValue(QStringLiteral(":hash"), Bytes(digest));
-                query.bindValue(QStringLiteral(":iterations"), iterations);
                 Check(query.exec());
                 if (!query.next()) {
                     Check(!query.lastError().isValid());
@@ -108,7 +107,7 @@ namespace server {
             std::optional<User> Authenticate(const std::string& login, const std::string& password) {
                 RequireConnected();
                 QSqlQuery query(database_);
-                Check(query.prepare(QStringLiteral("SELECT id, login, salt, password_hash, iterations FROM users WHERE login = :login")));
+                Check(query.prepare(QStringLiteral("SELECT id, login, salt, password_hash FROM users WHERE login = :login")));
                 query.bindValue(QStringLiteral(":login"), Text(login));
                 Check(query.exec());
                 PasswordHash hash;
@@ -117,10 +116,7 @@ namespace server {
                     user = ReadUser(query);
                     const auto salt = query.value(2).toByteArray();
                     const auto digest = query.value(3).toByteArray();
-                    bool valid = false;
-                    hash.iterations = query.value(4).toUInt(&valid);
-                    if (!valid || hash.iterations < kPasswordIterations || hash.iterations > 1'000'000 ||
-                        salt.size() != static_cast<qsizetype>(hash.salt.size()) ||
+                    if (salt.size() != static_cast<qsizetype>(hash.salt.size()) ||
                         digest.size() != static_cast<qsizetype>(hash.digest.size())) {
                         throw std::runtime_error("invalid stored password");
                     }

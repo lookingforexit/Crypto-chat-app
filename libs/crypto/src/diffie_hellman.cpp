@@ -1,9 +1,9 @@
 #include "crypto/diffie_hellman.hpp"
+#include "crypto/sha256.hpp"
 
 #include <stdexcept>
 #include <boost/multiprecision/cpp_int.hpp>
 #include <sys/random.h>
-#include "crypto/key_derivation.hpp"
 
 namespace crypto {
     namespace {
@@ -184,24 +184,13 @@ namespace crypto {
             throw std::invalid_argument("invalid key_size");
         }
 
-        std::string info{"CryptoChat/"};
-
-        switch (algorithm) {
-            case Algorithm::RC6:
-                info += "RC6";
-                break;
-            case Algorithm::Camellia:
-                info += "Camellia";
-                break;
-            default:
-                throw std::invalid_argument("invalid algorithm");
+        if (algorithm != Algorithm::RC6 && algorithm != Algorithm::Camellia) {
+            throw std::invalid_argument("invalid algorithm");
         }
+        auto bytes = Encode(shared_secret);
+        bytes.insert(bytes.end(), salt.begin(), salt.end());
+        const auto digest = Sha256(bytes);
 
-        info += std::to_string(key_size << 3);
-
-        const auto secret_bytes = Encode(shared_secret);
-        const auto info_bytes = std::as_bytes(std::span<const char>{info.data(), info.size()});
-
-        return DeriveKey(secret_bytes, salt, info_bytes, key_size);
+        return {digest.begin(), digest.begin() + key_size};
     }
 }

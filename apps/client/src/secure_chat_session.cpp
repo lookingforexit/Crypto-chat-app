@@ -4,10 +4,8 @@
 #include <limits>
 #include <ranges>
 #include <streambuf>
-#include <string_view>
 
 #include "crypto/camellia.hpp"
-#include "crypto/key_derivation.hpp"
 #include "crypto/rc6.hpp"
 
 namespace client {
@@ -36,7 +34,7 @@ namespace client {
                 throw std::runtime_error("invalid transfer stream");
             }
 
-            return size;
+            return static_cast<std::uint64_t>(static_cast<std::streamoff>(size));
         }
 
         class TransferBuffer final : public std::streambuf {
@@ -106,16 +104,6 @@ namespace client {
         exchange_.AcceptResponse(data);
     }
 
-    std::vector<std::byte> SecureChatSession::CreateConfirmation() {
-        RequireOpen();
-        return exchange_.CreateConfirmation();
-    }
-
-    void SecureChatSession::AcceptConfirmation(std::span<const std::byte> data) {
-        RequireOpen();
-        exchange_.AcceptConfirmation(data);
-    }
-
     protocol::ExchangeState SecureChatSession::State() const noexcept {
         return exchange_.State();
     }
@@ -140,10 +128,10 @@ namespace client {
         resent_controls_.clear();
     }
 
-    void SecureChatSession::RequireConfirmed() const {
+    void SecureChatSession::RequireReady() const {
         RequireOpen();
-        if (State() != protocol::ExchangeState::Confirmed) {
-            throw std::logic_error("session wasnt confirmed");
+        if (State() != protocol::ExchangeState::Ready) {
+            throw std::logic_error("session isnt ready");
         }
     }
 
@@ -153,21 +141,6 @@ namespace client {
         }
 
         return std::make_unique<crypto::cipher::Camellia>();
-    }
-
-    std::vector<std::byte> SecureChatSession::MakeEncryptionKey(std::uint64_t sequence, bool sending) const {
-        constexpr std::string_view label = "CryptoChat/message-encryption";
-        const auto bytes = std::as_bytes(std::span(label.data(), label.size()));
-        std::vector info(bytes.begin(), bytes.end());
-
-        for (std::size_t i = sizeof(sequence); i > 0; --i) {
-            info.push_back(static_cast<std::byte>((sequence >> ((i - 1) << 3)) & 0xFF));
-        }
-
-        const auto& keys = exchange_.Keys();
-        const auto& secret = sending ? keys.send_encryption : keys.receive_encryption;
-
-        return crypto::DeriveKey(secret, session_id_, info, params_.key_size);
     }
 
     std::vector<std::byte> SecureChatSession::MakeIV() const {
@@ -192,7 +165,7 @@ namespace client {
         }
 
         protocol::ControlMessage msg{session_id_, next_send_control_, payload};
-        auto data = protocol::EncodeControlMessage(msg, exchange_.Keys().send_mac);
+        auto data = protocol::EncodeControlMessage(msg);
         sent_controls_.emplace(next_send_control_, data);
         ++next_send_control_;
 
@@ -208,7 +181,7 @@ namespace client {
         std::iostream& ciphertext,
         const std::atomic_bool* cancel
     ) {
-        RequireConfirmed();
+        RequireReady();
         CheckCancel(cancel);
 
         if (outgoing_.size() >= kMaxActiveTransfers) {
@@ -247,7 +220,7 @@ namespace client {
         }
 
         auto cipher = MakeCipher();
-        cipher->SetKey(MakeEncryptionKey(header.sequence, true));
+        cipher->SetKey(exchange_.Keys().encryption);
         auto mode = crypto::modes::MakeCipherModeStrategy(params_.cipher_mode, header.iv);
         TransferBuffer buffer(input, cancel);
         std::istream source(&buffer);
@@ -260,7 +233,7 @@ namespace client {
         }
 
         CheckCancel(cancel);
-        auto reader = std::make_unique<CiphertextReader>(ciphertext, header, exchange_.Keys().send_mac, cancel);
+        auto reader = std::make_unique<CiphertextReader>(ciphertext, header, cancel);
 
         if (reader->Message().header.ciphertext_size > max_ciphertext_size_) {
             throw std::length_error("transfer is too big");
@@ -281,7 +254,7 @@ namespace client {
         const protocol::TransferID& id,
         const std::atomic_bool* cancel
     ) {
-        RequireConfirmed();
+        RequireReady();
         const auto found = outgoing_.find(id);
 
         if (found == outgoing_.end()) {
@@ -292,7 +265,7 @@ namespace client {
     }
 
     void SecureChatSession::FinishSending(const protocol::TransferID& id) {
-        RequireConfirmed();
+        RequireReady();
 
         if (outgoing_.erase(id) == 0) {
             throw std::invalid_argument("unknown outgoing transfer");
@@ -300,7 +273,7 @@ namespace client {
     }
 
     std::vector<std::byte> SecureChatSession::CancelTransfer(const protocol::TransferID& id) {
-        RequireConfirmed();
+        RequireReady();
 
         if (!outgoing_.contains(id) && !incoming_.contains(id)) {
             throw std::invalid_argument("unknown transfer");
@@ -361,8 +334,8 @@ namespace client {
     }
 
     std::vector<protocol::ControlMessage> SecureChatSession::AcceptControl(std::span<const std::byte> data) {
-        RequireConfirmed();
-        auto msg = protocol::DecodeControlMessage(data, session_id_, exchange_.Keys().receive_mac);
+        RequireReady();
+        auto msg = protocol::DecodeControlMessage(data, session_id_);
 
         if (std::holds_alternative<protocol::ResendRequest>(msg.payload)) {
             HandleResendRequest(msg);
@@ -381,7 +354,7 @@ namespace client {
         const auto found = pending_controls_.find(msg.sequence);
 
         if (found != pending_controls_.end()) {
-            const auto previous = protocol::EncodeControlMessage(found->second, exchange_.Keys().receive_mac);
+            const auto previous = protocol::EncodeControlMessage(found->second);
 
             if (!std::ranges::equal(previous, data)) {
                 throw std::invalid_argument("conflicting control msg");
@@ -443,7 +416,7 @@ namespace client {
     }
 
     std::vector<std::byte> SecureChatSession::ResendControl(std::uint64_t sequence) const {
-        RequireConfirmed();
+        RequireReady();
         const auto found = sent_controls_.find(sequence);
 
         if (found == sent_controls_.end()) {
@@ -462,7 +435,7 @@ namespace client {
     }
 
     std::optional<std::vector<std::byte>> SecureChatSession::CreateResendRequest() {
-        RequireConfirmed();
+        RequireReady();
         const auto missing = MissingControlSequence();
 
         if (!missing) {
@@ -480,7 +453,7 @@ namespace client {
                 .last_sequence = pending_controls_.begin()->first - 1
             }
         };
-        auto data = protocol::EncodeControlMessage(msg, exchange_.Keys().send_mac);
+        auto data = protocol::EncodeControlMessage(msg);
         ++next_resend_request_;
 
         return data;
@@ -539,7 +512,7 @@ namespace client {
     }
 
     std::vector<std::vector<std::byte>> SecureChatSession::TakeResentControls() {
-        RequireConfirmed();
+        RequireReady();
         std::vector<std::vector<std::byte>> result;
         result.swap(resent_controls_);
 
@@ -547,7 +520,7 @@ namespace client {
     }
 
     void SecureChatSession::StartReceive(const protocol::TransferID& id, std::iostream& ciphertext) {
-        RequireConfirmed();
+        RequireReady();
         const auto found = incoming_.find(id);
 
         if (found == incoming_.end()) {
@@ -565,7 +538,7 @@ namespace client {
     }
 
     bool SecureChatSession::AcceptChunk(const protocol::TransferChunk& chunk, const std::atomic_bool* cancel) {
-        RequireConfirmed();
+        RequireReady();
         const auto found = incoming_.find(chunk.transfer_id);
 
         if (found == incoming_.end() || !found->second.receiver) {
@@ -576,7 +549,7 @@ namespace client {
     }
 
     std::uint64_t SecureChatSession::ReceivedBytes(const protocol::TransferID& id) const {
-        RequireConfirmed();
+        RequireReady();
         const auto found = incoming_.find(id);
 
         if (found == incoming_.end() || !found->second.receiver) {
@@ -591,7 +564,7 @@ namespace client {
         std::ostream& output,
         const std::atomic_bool* cancel
     ) {
-        RequireConfirmed();
+        RequireReady();
         const auto found = incoming_.find(id);
 
         if (found == incoming_.end() || !found->second.receiver) {
@@ -604,9 +577,16 @@ namespace client {
             throw std::invalid_argument("invalid plaintext output");
         }
 
-        receiver->Verify(exchange_.Keys().receive_mac, cancel);
+        if (!receiver->Complete()) {
+            throw std::logic_error("transfer has missing fragments");
+        }
+        ciphertext->clear();
+        ciphertext->seekg(0, std::ios::beg);
+        if (!*ciphertext) {
+            throw std::runtime_error("unable to rewind ciphertext");
+        }
         auto cipher = MakeCipher();
-        cipher->SetKey(MakeEncryptionKey(message.header.sequence, false));
+        cipher->SetKey(exchange_.Keys().encryption);
         auto mode = crypto::modes::MakeCipherModeStrategy(params_.cipher_mode, message.header.iv);
         TransferBuffer buffer(*ciphertext, cancel);
         std::istream source(&buffer);

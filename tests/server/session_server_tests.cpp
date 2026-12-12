@@ -576,10 +576,6 @@ TEST_F(SessionServerTest, SecureChatPassesThroughServerAndBrokerWithoutPlaintext
     const auto request = exchange(first, second, network::MessageType::KeyExchange, sender.CreateRequest());
     const auto response = exchange(second, first, network::MessageType::KeyExchange, receiver.AcceptRequest(Bytes(request)));
     sender.AcceptResponse(Bytes(response));
-    const auto first_confirmation = exchange(first, second, network::MessageType::KeyConfirmation, sender.CreateConfirmation());
-    const auto second_confirmation = exchange(second, first, network::MessageType::KeyConfirmation, receiver.CreateConfirmation());
-    receiver.AcceptConfirmation(Bytes(first_confirmation));
-    sender.AcceptConfirmation(Bytes(second_confirmation));
 
     const std::string plaintext(5000, 'x');
     std::istringstream input(plaintext);

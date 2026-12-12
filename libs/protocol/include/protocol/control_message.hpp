@@ -36,15 +36,13 @@ namespace protocol {
 
     [[nodiscard]]
     std::vector<std::byte> EncodeControlMessage(
-        const ControlMessage& msg,
-        std::span<const std::byte> mac_key
+        const ControlMessage& msg
     );
 
     [[nodiscard]]
     ControlMessage DecodeControlMessage(
         std::span<const std::byte> data,
-        const SessionID& expected_session_id,
-        std::span<const std::byte> mac_key
+        const SessionID& expected_session_id
     );
 }
 

@@ -98,7 +98,7 @@ TEST(DhKeyDerivation, RejectsInvalidArguments) {
     for (int algorithm : {-1, 2, 99})
         EXPECT_THROW((void)DH::GetKey(64, static_cast<crypto::Algorithm>(algorithm), 32, {}), std::invalid_argument);
 }
-TEST(DhKeyDerivation, SeparatesAlgorithmsLengthsAndSalts) {
+TEST(DhKeyDerivation, TruncatesDigestAndDependsOnSecretAndSalt) {
     const Bytes salt(32, std::byte{3});
     std::vector<Bytes> keys;
     for (auto alg : {crypto::Algorithm::RC6, crypto::Algorithm::Camellia}) {
@@ -110,7 +110,7 @@ TEST(DhKeyDerivation, SeparatesAlgorithmsLengthsAndSalts) {
             EXPECT_NE(key, DH::GetKey(65, alg, size, salt));
             for (const auto& previous : keys) {
                 const auto n = std::min(previous.size(), key.size());
-                EXPECT_FALSE(std::equal(previous.begin(), previous.begin() + static_cast<std::ptrdiff_t>(n), key.begin()));
+                EXPECT_TRUE(std::equal(previous.begin(), previous.begin() + static_cast<std::ptrdiff_t>(n), key.begin()));
             }
             keys.push_back(std::move(key));
         }

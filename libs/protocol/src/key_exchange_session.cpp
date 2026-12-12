@@ -1,7 +1,5 @@
 #include "protocol/key_exchange_session.hpp"
 
-#include "protocol/key_confirmation.hpp"
-
 namespace protocol {
     KeyExchangeSession::KeyExchangeSession(
         Role role,
@@ -81,7 +79,7 @@ namespace protocol {
 
         keys_ = std::move(keys);
         salt_ = request.salt;
-        state_ = ExchangeState::KeysDerived;
+        state_ = ExchangeState::Ready;
 
         return encoded;
     }
@@ -107,27 +105,7 @@ namespace protocol {
         auto keys = DeriveSessionKeys(secret, session_id_, request, response, role_);
 
         keys_ = std::move(keys);
-        state_ = ExchangeState::KeysDerived;
-    }
-
-    std::vector<std::byte> KeyExchangeSession::CreateConfirmation() {
-        Require(role_, ExchangeState::KeysDerived);
-
-        auto data = CreateKeyConfirmation(session_id_, role_, keys_.send_mac);
-
-        state_ = ExchangeState::WaitingConfirmation;
-
-        return data;
-    }
-
-    void KeyExchangeSession::AcceptConfirmation(std::span<const std::byte> data) {
-        Require(role_, ExchangeState::WaitingConfirmation);
-
-        const auto peer_role = role_ == Role::Initiator ? Role::Responder : Role::Initiator;
-
-        VerifyKeyConfirmation(data, session_id_, peer_role, keys_.receive_mac);
-
-        state_ = ExchangeState::Confirmed;
+        state_ = ExchangeState::Ready;
     }
 
     ExchangeState KeyExchangeSession::State() const noexcept {
@@ -135,8 +113,8 @@ namespace protocol {
     }
 
     const SessionKeys& KeyExchangeSession::Keys() const {
-        if (state_ != ExchangeState::Confirmed) {
-            throw std::logic_error("session wasnt confirmed");
+        if (state_ != ExchangeState::Ready) {
+            throw std::logic_error("session isnt ready");
         }
 
         return keys_;

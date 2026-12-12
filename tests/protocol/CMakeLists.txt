@@ -9,7 +9,6 @@ add_executable(protocol_tests
     key_exchange_tests.cpp
     key_exchange_session_tests.cpp
     session_keys_tests.cpp
-    key_confirmation_tests.cpp
     secure_message_tests.cpp
     control_message_tests.cpp
 )

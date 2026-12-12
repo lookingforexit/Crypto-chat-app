@@ -9,7 +9,6 @@ namespace network {
         Hello = 0,
         HelloReply = 1,
         KeyExchange = 2,
-        KeyConfirmation = 3,
         Control = 4,
         PublishChunk = 5,
         ChunkPublished = 6,

@@ -8,9 +8,7 @@ namespace protocol {
     enum class ExchangeState {
         Created = 0,
         WaitingResponse = 1,
-        KeysDerived = 2,
-        WaitingConfirmation = 3,
-        Confirmed = 4,
+        Ready = 2,
     };
 
     class KeyExchangeSession final {
@@ -29,11 +27,6 @@ namespace protocol {
         std::vector<std::byte> AcceptRequest(std::span<const std::byte> data);
 
         void AcceptResponse(std::span<const std::byte> data);
-
-        [[nodiscard]]
-        std::vector<std::byte> CreateConfirmation();
-
-        void AcceptConfirmation(std::span<const std::byte> data);
 
         [[nodiscard]]
         ExchangeState State() const noexcept;

@@ -14,11 +14,7 @@ namespace protocol {
     using SessionID = std::array<std::byte, 16>;
 
     typedef struct {
-        std::vector<std::byte> send_encryption;
-        std::vector<std::byte> receive_encryption;
-
-        std::array<std::byte, 32> send_mac{};
-        std::array<std::byte, 32> receive_mac{};
+        std::vector<std::byte> encryption;
     } SessionKeys;
 
     [[nodiscard]]

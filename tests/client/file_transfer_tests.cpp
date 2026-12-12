@@ -56,7 +56,7 @@ TEST_F(FileTransferTest, BoundariesShuffledAndRepeatedChunks) {
         SCOPED_TRACE(size);
         const auto original = Data(size);
         std::istringstream input(original);
-        client::CiphertextReader reader(input, Header(), key);
+        client::CiphertextReader reader(input, Header());
         EXPECT_EQ(reader.Message().header.ciphertext_size, size);
         auto chunks = ReadAll(reader);
         EXPECT_FALSE(reader.Next());
@@ -74,37 +74,33 @@ TEST_F(FileTransferTest, BoundariesShuffledAndRepeatedChunks) {
             EXPECT_EQ(receiver.ReceivedBytes(), count);
         }
         EXPECT_TRUE(receiver.Complete());
-        EXPECT_FALSE(receiver.Verified());
-        receiver.Verify(key);
-        EXPECT_TRUE(receiver.Verified());
+        output.clear();
+        output.seekg(0);
         std::string restored(size, '\0');
         output.read(restored.data(), static_cast<std::streamsize>(restored.size()));
         EXPECT_EQ(restored, original);
-        EXPECT_THROW(receiver.Accept(chunks.front()), std::logic_error);
     }
 }
 
 TEST_F(FileTransferTest, RejectsMissingChunksAndConflictingDuplicates) {
     std::istringstream input(Data(3000));
-    client::CiphertextReader reader(input, Header(), key);
+    client::CiphertextReader reader(input, Header());
     auto chunks = ReadAll(reader);
     auto output = Output();
     client::CiphertextReceiver receiver(output, reader.Message(), 3000);
     receiver.Accept(chunks[0]);
     receiver.Accept(chunks[2]);
     EXPECT_FALSE(receiver.Complete());
-    EXPECT_THROW(receiver.Verify(key), std::logic_error);
     auto corrupt = chunks[0];
     corrupt.data[0] ^= std::byte{1};
     EXPECT_THROW(receiver.Accept(corrupt), std::invalid_argument);
     EXPECT_EQ(receiver.ReceivedBytes(), 1976u);
     receiver.Accept(chunks[1]);
-    EXPECT_NO_THROW(receiver.Verify(key));
 }
 
 TEST_F(FileTransferTest, InvalidChunksDoNotAdvanceReceiver) {
     std::istringstream input(Data(2049));
-    client::CiphertextReader reader(input, Header(), key);
+    client::CiphertextReader reader(input, Header());
     const auto chunks = ReadAll(reader);
     auto output = Output();
     client::CiphertextReceiver receiver(output, reader.Message(), 2049);
@@ -121,40 +117,11 @@ TEST_F(FileTransferTest, InvalidChunksDoNotAdvanceReceiver) {
         EXPECT_EQ(receiver.ReceivedBytes(), 0u);
     }
     for (const auto& chunk : chunks) receiver.Accept(chunk);
-    EXPECT_NO_THROW(receiver.Verify(key));
-}
-
-TEST_F(FileTransferTest, AuthenticationRejectsCiphertextMetadataTagAndWrongKey) {
-    for (int change = 0; change < 7; ++change) {
-        std::istringstream input(Data(2050));
-        client::CiphertextReader reader(input, Header(), key);
-        auto chunks = ReadAll(reader);
-        auto message = reader.Message();
-        auto wrong_key = key;
-        switch (change) {
-            case 0: chunks[1].data[0] ^= std::byte{1}; break;
-            case 1: message.header.session_id[0] ^= std::byte{1}; break;
-            case 2: ++message.header.sequence; break;
-            case 3: message.header.iv[0] ^= std::byte{1}; break;
-            case 4: message.tag[0] ^= std::byte{1}; break;
-            case 5: wrong_key[0] ^= std::byte{1}; break;
-            case 6:
-                message.header.transfer_id[0] ^= std::byte{1};
-                for (auto& chunk : chunks) chunk.transfer_id = message.header.transfer_id;
-                break;
-        }
-        auto output = Output();
-        client::CiphertextReceiver receiver(output, message, 2050);
-        for (const auto& chunk : chunks) receiver.Accept(chunk);
-        EXPECT_TRUE(receiver.Complete());
-        EXPECT_THROW(receiver.Verify(wrong_key), std::invalid_argument);
-        EXPECT_FALSE(receiver.Verified());
-    }
 }
 
 TEST_F(FileTransferTest, LimitsAndExistingOutputAreCheckedBeforeWriting) {
     std::istringstream input(Data(1025));
-    client::CiphertextReader reader(input, Header(), key);
+    client::CiphertextReader reader(input, Header());
     auto output = Output();
     EXPECT_THROW((client::CiphertextReceiver(output, reader.Message(), 1024)), std::length_error);
     output << "keep";
@@ -169,8 +136,8 @@ TEST_F(FileTransferTest, LimitsAndExistingOutputAreCheckedBeforeWriting) {
 TEST_F(FileTransferTest, CancellationDoesNotConsumeNextChunkOrAdvanceReceiver) {
     std::atomic_bool cancelled{true};
     std::istringstream input(Data(1025));
-    EXPECT_THROW((client::CiphertextReader(input, Header(), key, &cancelled)), client::OperationCancelled);
-    client::CiphertextReader reader(input, Header(), key);
+    EXPECT_THROW((client::CiphertextReader(input, Header(), &cancelled)), client::OperationCancelled);
+    client::CiphertextReader reader(input, Header());
     EXPECT_THROW((void)reader.Next(&cancelled), client::OperationCancelled);
     auto first = reader.Next();
     ASSERT_TRUE(first);
@@ -181,14 +148,11 @@ TEST_F(FileTransferTest, CancellationDoesNotConsumeNextChunkOrAdvanceReceiver) {
     EXPECT_EQ(receiver.ReceivedBytes(), 0u);
     receiver.Accept(*first);
     receiver.Accept(*reader.Next());
-    EXPECT_THROW(receiver.Verify(key, &cancelled), client::OperationCancelled);
-    EXPECT_FALSE(receiver.Verified());
-    EXPECT_NO_THROW(receiver.Verify(key));
 }
 
 TEST_F(FileTransferTest, ReadFailureAndWriteFailureAreReported) {
     std::istringstream input(Data(1025));
-    client::CiphertextReader reader(input, Header(), key);
+    client::CiphertextReader reader(input, Header());
     auto chunk = reader.Next();
     input.str("");
     EXPECT_THROW((void)reader.Next(), std::runtime_error);
@@ -198,14 +162,6 @@ TEST_F(FileTransferTest, ReadFailureAndWriteFailureAreReported) {
     EXPECT_THROW(receiver.Accept(*chunk), std::runtime_error);
     EXPECT_EQ(receiver.ReceivedBytes(), 0u);
     EXPECT_THROW(receiver.Accept(*chunk), std::logic_error);
-}
-
-TEST_F(FileTransferTest, InvalidMACKeyIsRejected) {
-    for (const auto length : {0u, 16u, 31u, 33u}) {
-        std::istringstream input(Data(10));
-        std::vector<std::byte> invalid(length);
-        EXPECT_THROW((client::CiphertextReader(input, Header(), invalid)), std::invalid_argument);
-    }
 }
 
 TEST_F(FileTransferTest, EncryptTransferVerifyDecryptForBothCiphersAndEveryMode) {
@@ -226,7 +182,7 @@ TEST_F(FileTransferTest, EncryptTransferVerifyDecryptForBothCiphersAndEveryMode)
                 crypto::padding::PaddingMode::PKCS7, header.iv);
             context.EncryptFileAsync(dir / "plain", dir / "cipher").get();
             std::ifstream encrypted(dir / "cipher", std::ios::binary);
-            client::CiphertextReader reader(encrypted, header, key);
+            client::CiphertextReader reader(encrypted, header);
             const auto message = protocol::DecodeSecureMessage(protocol::EncodeSecureMessage(reader.Message()));
             auto chunks = ReadAll(reader);
             std::reverse(chunks.begin(), chunks.end());
@@ -234,8 +190,6 @@ TEST_F(FileTransferTest, EncryptTransferVerifyDecryptForBothCiphersAndEveryMode)
                 auto output = Output();
                 client::CiphertextReceiver receiver(output, message, 100000);
                 for (const auto& chunk : chunks) receiver.Accept(chunk);
-                receiver.Verify(key);
-                ASSERT_TRUE(receiver.Verified());
             }
             context.DecryptFileAsync(dir / "received", dir / "restored").get();
             std::ifstream restored(dir / "restored", std::ios::binary);

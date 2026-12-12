@@ -1,7 +1,7 @@
 #include <gtest/gtest.h>
 #include <stdexcept>
 #include "protocol/control_message.hpp"
-#include "protocol/key_confirmation.hpp"
+
 #include "server/session_router.hpp"
 
 namespace {
@@ -23,16 +23,10 @@ namespace {
                 network::EncodeSessionMessage(network::MessageType::KeyExchange, {id, data})};
     }
 
-    network::Message Confirmation(const protocol::SessionID& id, protocol::Role role) {
-        const std::array<std::byte, 32> key{};
-        return {network::MessageType::KeyConfirmation, network::EncodeSessionMessage(
-            network::MessageType::KeyConfirmation, {id, Array(protocol::CreateKeyConfirmation(id, role, key))})};
-    }
-
     network::Message Control(const protocol::SessionID& id) {
         const std::array<std::byte, 32> key{};
         return {network::MessageType::Control, network::EncodeSessionMessage(network::MessageType::Control,
-            {id, Array(protocol::EncodeControlMessage({id, 0, protocol::ResendRequest{0, 3}}, key))})};
+            {id, Array(protocol::EncodeControlMessage({id, 0, protocol::ResendRequest{0, 3}}))})};
     }
 
     network::Message Chunk(const protocol::SessionID& id) {
@@ -65,10 +59,10 @@ TEST_F(SessionRouterTest, RoutesExchangeInBothDirectionsWithoutChangingBytes) {
     }
 }
 
-TEST_F(SessionRouterTest, RoutesConfirmationControlAndChunks) {
+TEST_F(SessionRouterTest, RoutesControlAndChunks) {
     for (const auto sender : {1u, 2u}) {
         const auto role = sender == 1 ? protocol::Role::Initiator : protocol::Role::Responder;
-        for (const auto& message : {Confirmation(Session(), role), Control(Session()), Chunk(Session())}) {
+        for (const auto& message : {Control(Session()), Chunk(Session())}) {
             const auto result = router.Route(sender, message);
             EXPECT_EQ(result.receiver, sender == 1 ? 2 : 1);
             EXPECT_EQ(result.message.type, message.type);
@@ -78,7 +72,7 @@ TEST_F(SessionRouterTest, RoutesConfirmationControlAndChunks) {
 }
 
 TEST_F(SessionRouterTest, RejectsOtherClientsAndUnknownSessions) {
-    for (const auto& message : {Exchange(Session()), Confirmation(Session(), protocol::Role::Initiator),
+    for (const auto& message : {Exchange(Session()),
                                Control(Session()), Chunk(Session())}) {
         for (const auto sender : {0u, 3u, 4u}) {
             EXPECT_THROW((void)router.Route(sender, message), std::invalid_argument);
@@ -89,11 +83,9 @@ TEST_F(SessionRouterTest, RejectsOtherClientsAndUnknownSessions) {
     EXPECT_EQ(router.Route(1, Exchange(Session(2))).receiver, 3);
 }
 
-TEST_F(SessionRouterTest, RejectsWrongExchangeAndConfirmationRoles) {
+TEST_F(SessionRouterTest, RejectsWrongExchangeRoles) {
     EXPECT_THROW((void)router.Route(1, Exchange(Session(), 1)), std::invalid_argument);
     EXPECT_THROW((void)router.Route(2, Exchange(Session(), 0)), std::invalid_argument);
-    EXPECT_THROW((void)router.Route(1, Confirmation(Session(), protocol::Role::Responder)), std::invalid_argument);
-    EXPECT_THROW((void)router.Route(2, Confirmation(Session(), protocol::Role::Initiator)), std::invalid_argument);
     EXPECT_NO_THROW((void)router.Route(1, Exchange(Session())));
 }
 
@@ -107,7 +99,7 @@ TEST_F(SessionRouterTest, RejectsServerMessagesAndAckForwarding) {
 }
 
 TEST_F(SessionRouterTest, RejectsMalformedMessagesWithoutChangingSession) {
-    for (const auto type : {network::MessageType::KeyExchange, network::MessageType::KeyConfirmation,
+    for (const auto type : {network::MessageType::KeyExchange,
                            network::MessageType::Control, network::MessageType::PublishChunk}) {
         EXPECT_THROW((void)router.Route(1, {type, QByteArray(1, '\0')}), std::invalid_argument);
     }

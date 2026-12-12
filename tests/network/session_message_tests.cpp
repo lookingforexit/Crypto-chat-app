@@ -3,7 +3,6 @@
 #include <stdexcept>
 #include "network/session_message.hpp"
 #include "protocol/control_message.hpp"
-#include "protocol/key_confirmation.hpp"
 
 namespace {
     protocol::SessionID Session() {
@@ -159,22 +158,6 @@ TEST(NetworkSession, KeyExchangePreservesProtocolBytes) {
     });
 }
 
-TEST(NetworkSession, ConfirmationPreservesMacAndChecksSession) {
-    const std::array<std::byte, 32> key{};
-    const auto data = Array(protocol::CreateKeyConfirmation(Session(), protocol::Role::Initiator, key));
-    auto encoded = network::EncodeSessionMessage(network::MessageType::KeyConfirmation, {Session(), data});
-    const auto decoded = network::DecodeSessionMessage(network::MessageType::KeyConfirmation, encoded);
-    EXPECT_EQ(decoded.data, data);
-    EXPECT_NO_THROW(protocol::VerifyKeyConfirmation(
-        std::as_bytes(std::span(decoded.data.constData(), static_cast<std::size_t>(decoded.data.size()))),
-        Session(), protocol::Role::Initiator, key));
-    RejectPrefixesAndSuffix(encoded, [](QByteArrayView bytes) {
-        return network::DecodeSessionMessage(network::MessageType::KeyConfirmation, bytes);
-    });
-    encoded[0] = static_cast<char>(255);
-    EXPECT_THROW((void)network::DecodeSessionMessage(network::MessageType::KeyConfirmation, encoded), std::invalid_argument);
-}
-
 TEST(NetworkSession, AllControlPayloadsPreserveProtocolBytes) {
     const std::array<std::byte, 32> key{};
     protocol::SecureMessage offer{};
@@ -187,7 +170,7 @@ TEST(NetworkSession, AllControlPayloadsPreserveProtocolBytes) {
                  protocol::ControlPayload{protocol::TransferOffer{offer}},
                  protocol::ControlPayload{protocol::TransferCancel{Chunk().transfer_id}},
                  protocol::ControlPayload{protocol::ResendRequest{2, 4}}}) {
-            const auto bytes = Array(protocol::EncodeControlMessage({Session(), 7, payload}, key));
+            const auto bytes = Array(protocol::EncodeControlMessage({Session(), 7, payload}));
             auto encoded = network::EncodeSessionMessage(network::MessageType::Control, {Session(), bytes});
             EXPECT_EQ(network::DecodeSessionMessage(network::MessageType::Control, encoded).data, bytes);
             RejectPrefixesAndSuffix(encoded, [](QByteArrayView data) {
@@ -208,7 +191,7 @@ TEST(NetworkSession, RejectsInvalidSessionTypesAndRoles) {
         EXPECT_THROW((void)network::DecodeSessionMessage(type, Array(Session())), std::invalid_argument);
     }
 
-    for (const auto type : {network::MessageType::KeyExchange, network::MessageType::KeyConfirmation}) {
+    for (const auto type : {network::MessageType::KeyExchange}) {
         QByteArray data(type == network::MessageType::KeyExchange ? 293 : 49, '\0');
         data[0] = 2;
         EXPECT_THROW((void)network::EncodeSessionMessage(type, {Session(), data}), std::invalid_argument);
@@ -223,10 +206,8 @@ TEST(NetworkSession, NewTypesSurviveEveryFrameSplit) {
     const std::vector<network::Message> messages{
         {network::MessageType::KeyExchange, network::EncodeSessionMessage(
             network::MessageType::KeyExchange, {id, QByteArray(293, '\0')})},
-        {network::MessageType::KeyConfirmation, network::EncodeSessionMessage(
-            network::MessageType::KeyConfirmation, {id, Array(protocol::CreateKeyConfirmation(id, protocol::Role::Initiator, key))})},
         {network::MessageType::Control, network::EncodeSessionMessage(network::MessageType::Control,
-            {id, Array(protocol::EncodeControlMessage({id, 0, protocol::TransferCancel{chunk.transfer_id}}, key))})},
+            {id, Array(protocol::EncodeControlMessage({id, 0, protocol::TransferCancel{chunk.transfer_id}}))})},
         {network::MessageType::PublishChunk, network::EncodeChunkMessage({id, chunk})},
         {network::MessageType::ChunkPublished, network::EncodeChunkPublished({id, chunk.transfer_id, chunk.offset})},
         {network::MessageType::DeliverChunk, network::EncodeChunkDelivery({id, 1, chunk})},
@@ -250,7 +231,7 @@ TEST(NetworkSession, RejectsInvalidControlTypeAndNestedOfferSession) {
     const std::array<std::byte, 32> key{};
     protocol::SecureMessage offer{};
     offer.header.session_id = Session();
-    const auto payload = Array(protocol::EncodeControlMessage({Session(), 0, protocol::TransferOffer{offer}}, key));
+    const auto payload = Array(protocol::EncodeControlMessage({Session(), 0, protocol::TransferOffer{offer}}));
     auto encoded = network::EncodeSessionMessage(network::MessageType::Control, {Session(), payload});
     encoded[16 + 1 + 16 + 8] = static_cast<char>(255);
     EXPECT_THROW((void)network::DecodeSessionMessage(network::MessageType::Control, encoded), std::invalid_argument);
