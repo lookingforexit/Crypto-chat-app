@@ -4,7 +4,7 @@
 #include <stdexcept>
 
 namespace network {
-    FramedSocket::FramedSocket(QTcpSocket* socket, QObject* parent)
+    FramedSocket::FramedSocket(QSslSocket* socket, QObject* parent)
         : QObject(parent), socket_(socket) {
         if (socket_ == nullptr) {
             throw std::invalid_argument("invalid socket");
@@ -12,13 +12,13 @@ namespace network {
 
         socket_->setParent(this);
         socket_->setReadBufferSize(kMaxPayloadSize + 5);
-        connect(socket_, &QTcpSocket::readyRead, this, &FramedSocket::Read);
-        connect(socket_, &QTcpSocket::connected, this, &FramedSocket::Connected);
-        connect(socket_, &QTcpSocket::disconnected, this, [this] {
+        connect(socket_, &QSslSocket::readyRead, this, &FramedSocket::Read);
+        connect(socket_, &QSslSocket::encrypted, this, &FramedSocket::Connected);
+        connect(socket_, &QSslSocket::disconnected, this, [this] {
             decoder_.Reset();
             emit Disconnected();
         });
-        connect(socket_, &QTcpSocket::errorOccurred, this, [this] {
+        connect(socket_, &QSslSocket::errorOccurred, this, [this] {
             emit Failed(socket_->errorString());
         });
         QMetaObject::invokeMethod(this, &FramedSocket::Read, Qt::QueuedConnection);
@@ -30,7 +30,7 @@ namespace network {
         }
 
         decoder_.Reset();
-        socket_->connectToHost(host, port);
+        socket_->connectToHostEncrypted(host, port);
     }
 
     void FramedSocket::Disconnect() {
@@ -43,8 +43,8 @@ namespace network {
     }
 
     bool FramedSocket::Send(MessageType type, const QByteArray& payload) {
-        if (State() != QAbstractSocket::ConnectedState || payload.size() > kMaxPayloadSize ||
-            socket_->bytesToWrite() + payload.size() + 5 > 2 * (kMaxPayloadSize + 5)) {
+        if (!socket_->isEncrypted() || State() != QAbstractSocket::ConnectedState || payload.size() > kMaxPayloadSize ||
+            socket_->bytesToWrite() + socket_->encryptedBytesToWrite() + payload.size() + 5 > 2 * (kMaxPayloadSize + 5)) {
             return false;
         }
 
@@ -64,6 +64,11 @@ namespace network {
     }
 
     void FramedSocket::Read() {
+        if (!socket_->isEncrypted()) {
+
+            return;
+        }
+
         while (socket_->bytesAvailable() != 0) {
             QList<Message> messages;
 

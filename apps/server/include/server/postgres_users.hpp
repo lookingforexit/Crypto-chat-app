@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 #include "server/user_store.hpp"
+#include "server/contact_store.hpp"
 
 namespace server {
     struct PostgresSettings {
@@ -17,7 +18,7 @@ namespace server {
         std::string password = "local-development-only";
     };
 
-    class PostgresUsers final : public UserStore {
+    class PostgresUsers final : public UserStore, public ContactStore {
     public:
         explicit PostgresUsers(PostgresSettings settings = {});
         ~PostgresUsers() override;
@@ -32,6 +33,9 @@ namespace server {
         std::future<std::optional<User>> Register(std::string login, std::string password) override;
         [[nodiscard]]
         std::future<std::optional<User>> Authenticate(std::string login, std::string password) override;
+
+        [[nodiscard]]
+        std::future<network::ContactReply> Contacts(UserID user, network::ContactRequest request) override;
 
     private:
         class Impl;

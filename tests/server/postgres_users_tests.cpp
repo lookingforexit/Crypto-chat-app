@@ -47,3 +47,23 @@ TEST(PostgresUsers, IndependentWorkersCanBeCreatedAndDestroyed) {
         EXPECT_THROW((void)two.get(), std::logic_error);
     }
 }
+
+TEST(PostgresContacts, ValidatesActorActionLoginAndCursorBeforeEnqueue) {
+    server::PostgresUsers users;
+    EXPECT_THROW((void)users.Contacts(0, {}), std::invalid_argument);
+    EXPECT_THROW((void)users.Contacts(-1, {}), std::invalid_argument);
+    EXPECT_THROW((void)users.Contacts(1, {static_cast<network::ContactAction>(5)}), std::invalid_argument);
+    EXPECT_THROW((void)users.Contacts(1, {network::ContactAction::List, {}, -1}), std::invalid_argument);
+    for (const auto login : {"", "ab", "bad login", "' OR 1=1 --"}) {
+        EXPECT_THROW((void)users.Contacts(1, {network::ContactAction::Request, login}), std::invalid_argument);
+    }
+}
+
+TEST(PostgresContacts, OperationsRequireConnectedDatabase) {
+    server::PostgresUsers users;
+    EXPECT_THROW((void)users.Contacts(1, {}).get(), std::logic_error);
+    for (const auto action : {network::ContactAction::Request, network::ContactAction::Accept,
+         network::ContactAction::Reject, network::ContactAction::Remove}) {
+        EXPECT_THROW((void)users.Contacts(1, {action, "ALICE"}).get(), std::logic_error);
+    }
+}

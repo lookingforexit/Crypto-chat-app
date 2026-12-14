@@ -1,12 +1,14 @@
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QPointer>
-#include <QTcpServer>
+#include <QSslServer>
 #include <QTextStream>
 #include <QTimer>
 #include <chrono>
 #include <map>
 #include "network/framed_socket.hpp"
+#include "network/tls.hpp"
+#include "server/client_session.hpp"
 #include "server/postgres_users.hpp"
 #include "server/rabbitmq_broker.hpp"
 #include "server/session_server.hpp"
@@ -16,13 +18,25 @@ int main(int argc, char* argv[]) {
     QCoreApplication::setApplicationName(QStringLiteral("CryptoChat Server"));
     QCommandLineParser parser;
     parser.addHelpOption();
-    parser.addOption({QStringLiteral("port"), QStringLiteral("TCP port"), QStringLiteral("port"), QStringLiteral("45454")});
+    parser.addOption({QStringLiteral("port"), QStringLiteral("TLS port"), QStringLiteral("port"), QStringLiteral("45454")});
+    parser.addOption({QStringLiteral("cert"), QStringLiteral("Server PEM certificate"), QStringLiteral("path")});
+    parser.addOption({QStringLiteral("key"), QStringLiteral("Server RSA PEM private key"), QStringLiteral("path")});
     parser.process(app);
     bool valid = false;
     const auto port = parser.value(QStringLiteral("port")).toUShort(&valid);
 
     if (!valid || port == 0) {
         QTextStream(stderr) << "invalid server port\n";
+        return 1;
+    }
+
+    QSslServer server;
+    try {
+        server.setSslConfiguration(network::ServerTls(parser.value(QStringLiteral("cert")), parser.value(QStringLiteral("key"))));
+        server.setHandshakeTimeout(5000);
+    } catch (const std::exception& error) {
+        QTextStream(stderr) << error.what() << '\n';
+
         return 1;
     }
 
@@ -52,16 +66,25 @@ int main(int argc, char* argv[]) {
     }
 
     server::SessionServer sessions(*broker);
-    std::map<server::ClientID, QPointer<network::FramedSocket>> connections;
-    QTcpServer server;
+    struct Connection {
+        QPointer<network::FramedSocket> socket;
+        std::unique_ptr<server::ClientSession> session;
+    };
+    std::map<server::ClientID, Connection> connections;
     const auto flush = [&] {
-        for (const auto& event : sessions.TakeEvents()) {
+        auto events = sessions.TakeEvents();
+        for (const auto& [client, connection] : connections) {
+            if (auto reply = connection.session->Poll()) {
+                events.push_back({client, std::move(*reply), false});
+            }
+        }
+        for (const auto& event : events) {
             const auto found = connections.find(event.client);
-            if (found == connections.end() || !found->second) {
+            if (found == connections.end() || !found->second.socket) {
                 continue;
             }
 
-            const auto connection = found->second;
+            const auto connection = found->second.socket;
             if (event.disconnect || !connection->Send(event.message.type, event.message.payload)) {
                 if (connection) {
                     connection->Disconnect();
@@ -113,9 +136,9 @@ int main(int argc, char* argv[]) {
         }
     });
     startup_timer.start();
-    QObject::connect(&server, &QTcpServer::newConnection, &app, [&] {
+    QObject::connect(&server, &QTcpServer::pendingConnectionAvailable, &app, [&] {
         while (server.hasPendingConnections()) {
-            auto* connection = new network::FramedSocket(server.nextPendingConnection(), &server);
+            auto* connection = new network::FramedSocket(qobject_cast<QSslSocket*>(server.nextPendingConnection()), &server);
             server::ClientID client;
             try {
                 client = sessions.AddClient();
@@ -124,7 +147,7 @@ int main(int argc, char* argv[]) {
                 connection->deleteLater();
                 continue;
             }
-            connections.emplace(client, connection);
+            connections.emplace(client, Connection{connection, std::make_unique<server::ClientSession>(sessions, *users, *users, client)});
             auto* timer = new QTimer(connection);
             timer->setSingleShot(true);
             timer->start(5000);
@@ -142,7 +165,12 @@ int main(int argc, char* argv[]) {
             QObject::connect(connection, &network::FramedSocket::MessageReceived, connection,
                 [&, connection, timer, client](network::MessageType type, const QByteArray& payload) {
                     try {
-                        sessions.Handle(client, {.type = type, .payload = payload});
+                        const auto reply = connections.at(client).session->Handle({type, payload});
+                        if (reply && !connection->Send(reply->type, reply->payload)) {
+                            connection->Disconnect();
+
+                            return;
+                        }
                         timer->stop();
                         flush();
                     } catch (const std::exception&) {
@@ -152,5 +180,13 @@ int main(int argc, char* argv[]) {
         }
     });
 
-    return QCoreApplication::exec();
+    const auto result = QCoreApplication::exec();
+    for (const auto& [client, connection] : connections) {
+        if (connection.socket) {
+            QObject::disconnect(connection.socket, nullptr, nullptr, nullptr);
+            connection.socket->Disconnect();
+        }
+    }
+
+    return result;
 }

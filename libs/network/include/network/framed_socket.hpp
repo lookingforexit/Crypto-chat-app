@@ -1,7 +1,7 @@
 #ifndef CRYPTOCHAT_FRAMED_SOCKET_HPP
 #define CRYPTOCHAT_FRAMED_SOCKET_HPP
 
-#include <QTcpSocket>
+#include <QSslSocket>
 #include "network/frame.hpp"
 
 namespace network {
@@ -9,7 +9,7 @@ namespace network {
         Q_OBJECT
 
     public:
-        explicit FramedSocket(QTcpSocket* socket, QObject* parent = nullptr);
+        explicit FramedSocket(QSslSocket* socket, QObject* parent = nullptr);
 
         bool Send(MessageType type, const QByteArray& payload);
         void Connect(const QString& host, quint16 port);
@@ -28,7 +28,7 @@ namespace network {
         void Fail(const QString& message);
 
     private:
-        QTcpSocket* socket_;
+        QSslSocket* socket_;
         FrameDecoder decoder_;
     };
 }

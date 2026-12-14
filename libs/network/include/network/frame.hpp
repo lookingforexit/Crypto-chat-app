@@ -19,6 +19,8 @@ namespace network {
         RegisterReply = 11,
         LoginRequest = 12,
         LoginReply = 13,
+        ContactRequest = 14,
+        ContactReply = 15,
     };
 
     inline constexpr qsizetype kMaxPayloadSize = 64 << 10;

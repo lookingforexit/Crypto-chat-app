@@ -244,7 +244,7 @@ TEST(NetworkSession, RejectsInvalidControlTypeAndNestedOfferSession) {
 }
 
 TEST(NetworkSession, EveryUnknownFrameTypeIsRejected) {
-    for (unsigned type = static_cast<unsigned>(network::MessageType::LoginReply) + 1; type <= 255; ++type) {
+    for (unsigned type = static_cast<unsigned>(network::MessageType::ContactReply) + 1; type <= 255; ++type) {
         EXPECT_THROW((void)network::EncodeFrame(static_cast<network::MessageType>(type), {}), std::invalid_argument);
         auto bytes = QByteArray::fromHex("0000000100");
         bytes[4] = static_cast<char>(type);

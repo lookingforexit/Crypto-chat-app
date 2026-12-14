@@ -9,6 +9,7 @@ add_library(chat_server_core STATIC
     src/session_server.cpp
     src/password.cpp
     src/postgres_users.cpp
+    src/client_session.cpp
     src/auth_session.cpp
 )
 add_library(CryptoChat::Server ALIAS chat_server_core)

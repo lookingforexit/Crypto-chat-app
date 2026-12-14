@@ -7,6 +7,7 @@ add_executable(server_tests
     session_server_tests.cpp
     password_tests.cpp
     postgres_users_tests.cpp
+    client_session_tests.cpp
     auth_session_tests.cpp
 )
 target_link_libraries(server_tests PRIVATE CryptoChat::Server CryptoChat::Client GTest::gtest_main)

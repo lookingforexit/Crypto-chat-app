@@ -1,5 +1,18 @@
 services:
+  tls-init:
+    image: alpine:3
+    entrypoint: ["/bin/sh", "/generate_tls.sh"]
+    environment:
+      TLS_UID: ${TLS_UID:-1000}
+      TLS_GID: ${TLS_GID:-1000}
+    volumes:
+      - ./tls:/tls
+      - ./generate_tls.sh:/generate_tls.sh:ro
+    restart: "no"
   postgres:
+    depends_on:
+      tls-init:
+        condition: service_completed_successfully
     image: postgres:17
     ports:
       - "127.0.0.1:${PGPORT:-5252}:5432"
@@ -16,6 +29,9 @@ services:
       timeout: 5s
       retries: 10
   rabbitmq:
+    depends_on:
+      tls-init:
+        condition: service_completed_successfully
     image: rabbitmq:4-management
     ports:
       - "127.0.0.1:5672:5672"

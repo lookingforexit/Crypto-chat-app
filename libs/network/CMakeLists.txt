@@ -1,8 +1,10 @@
 add_library(chat_network STATIC
     include/network/framed_socket.hpp
+    src/tls.cpp
     src/framed_socket.cpp
     src/frame.cpp
     src/session_message.cpp
+    src/contact_message.cpp
     src/auth_message.cpp
 )
 add_library(CryptoChat::Network ALIAS chat_network)

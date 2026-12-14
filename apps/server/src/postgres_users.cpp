@@ -134,6 +134,90 @@ namespace server {
                 return user;
             }
 
+            network::ContactReply Contacts(UserID user, const network::ContactRequest& request) {
+                RequireConnected();
+                network::ContactReply reply{request.action};
+                QSqlQuery query(database_);
+                if (request.action == network::ContactAction::List) {
+                    Check(query.prepare(QStringLiteral(
+                        "SELECT u.id, u.login, c.accepted, c.requested_by FROM contacts c "
+                        "JOIN users u ON u.id = CASE WHEN c.low_id = :user THEN c.high_id ELSE c.low_id END "
+                        "WHERE (c.low_id = :user OR c.high_id = :user) AND u.id > :after "
+                        "ORDER BY u.id LIMIT 101")));
+                    query.bindValue(QStringLiteral(":user"), static_cast<qlonglong>(user));
+                    query.bindValue(QStringLiteral(":after"), static_cast<qlonglong>(request.after));
+                    Check(query.exec());
+                    while (query.next()) {
+                        if (reply.contacts.size() == network::kContactPageSize) {
+                            reply.more = true;
+                            break;
+                        }
+                        const auto peer = ReadUser(query);
+                        const auto state = query.value(2).toBool() ? network::ContactState::Accepted
+                            : query.value(3).toLongLong() == user ? network::ContactState::Outgoing : network::ContactState::Incoming;
+                        reply.contacts.push_back({peer.id, peer.login, state});
+                    }
+                    Check(!query.lastError().isValid());
+
+                    return reply;
+                }
+
+                Check(query.prepare(QStringLiteral("SELECT id, login FROM users WHERE login = :login")));
+                query.bindValue(QStringLiteral(":login"), Text(request.login));
+                Check(query.exec());
+                if (!query.next()) {
+                    Check(!query.lastError().isValid());
+                    reply.status = network::ContactStatus::NotFound;
+
+                    return reply;
+                }
+                const auto peer = ReadUser(query).id;
+                query.finish();
+                if (peer == user) {
+                    reply.status = network::ContactStatus::Self;
+
+                    return reply;
+                }
+                QString sql;
+                switch (request.action) {
+                    case network::ContactAction::Request:
+                        sql = QStringLiteral(
+                            "INSERT INTO contacts (low_id, high_id, requested_by) VALUES (:low, :high, :user) "
+                            "ON CONFLICT (low_id, high_id) DO NOTHING RETURNING low_id");
+                        break;
+                    case network::ContactAction::Accept:
+                        sql = QStringLiteral(
+                            "UPDATE contacts SET accepted = TRUE WHERE low_id = :low AND high_id = :high "
+                            "AND accepted = FALSE AND requested_by <> :user RETURNING low_id");
+                        break;
+                    case network::ContactAction::Reject:
+                        sql = QStringLiteral(
+                            "DELETE FROM contacts WHERE low_id = :low AND high_id = :high "
+                            "AND accepted = FALSE AND requested_by <> :user RETURNING low_id");
+                        break;
+                    case network::ContactAction::Remove:
+                        sql = QStringLiteral(
+                            "DELETE FROM contacts WHERE low_id = :low AND high_id = :high "
+                            "AND accepted = TRUE RETURNING low_id");
+                        break;
+                    default:
+                        throw std::invalid_argument("invalid contact action");
+                }
+                Check(query.prepare(sql));
+                query.bindValue(QStringLiteral(":low"), static_cast<qlonglong>(std::min(user, peer)));
+                query.bindValue(QStringLiteral(":high"), static_cast<qlonglong>(std::max(user, peer)));
+                if (request.action != network::ContactAction::Remove) {
+                    query.bindValue(QStringLiteral(":user"), static_cast<qlonglong>(user));
+                }
+                Check(query.exec());
+                if (!query.next()) {
+                    Check(!query.lastError().isValid());
+                    reply.status = network::ContactStatus::Conflict;
+                }
+
+                return reply;
+            }
+
         private:
             static User ReadUser(const QSqlQuery& query) {
                 bool valid = false;
@@ -249,4 +333,18 @@ namespace server {
             return connection.Authenticate(login, password);
         });
     }
+    std::future<network::ContactReply> PostgresUsers::Contacts(UserID user, network::ContactRequest request) {
+        if (user <= 0) {
+            throw std::invalid_argument("invalid contact user");
+        }
+        (void)network::EncodeContactRequest(request);
+        if (request.action != network::ContactAction::List) {
+            request.login = NormalizeLogin(request.login);
+        }
+
+        return impl_->Submit([user, request = std::move(request)](Connection& connection) {
+            return connection.Contacts(user, request);
+        });
+    }
+
 }

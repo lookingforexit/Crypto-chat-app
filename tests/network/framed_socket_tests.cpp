@@ -1,11 +1,12 @@
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QHostAddress>
-#include <QTcpServer>
+#include <QSslServer>
 #include <QThread>
 #include <QtEndian>
 #include <gtest/gtest.h>
 #include "network/framed_socket.hpp"
+#include "network/tls.hpp"
 
 namespace {
     template<class Predicate>
@@ -32,24 +33,26 @@ namespace {
 
     class NetworkTest : public testing::Test {
     protected:
-        QTcpServer server;
-        QTcpSocket sender;
+        QSslServer server;
+        QSslSocket sender;
         std::unique_ptr<network::FramedSocket> receiver;
         QList<QByteArray> messages;
         QString error;
 
         void SetUp() override {
+            server.setSslConfiguration(network::ServerTls(QStringLiteral(TLS_TEST_DIR "/server.crt"), QStringLiteral(TLS_TEST_DIR "/server.key")));
+            sender.setSslConfiguration(network::ClientTls(QStringLiteral(TLS_TEST_DIR "/server.crt")));
             ASSERT_TRUE(server.listen(QHostAddress::LocalHost, 0)) << server.errorString().toUtf8().constData();
-            sender.connectToHost(QHostAddress::LocalHost, server.serverPort());
+            sender.connectToHostEncrypted(QStringLiteral("127.0.0.1"), server.serverPort());
             ASSERT_TRUE(Wait([this] { return server.hasPendingConnections(); }));
-            receiver = std::make_unique<network::FramedSocket>(server.nextPendingConnection());
+            receiver = std::make_unique<network::FramedSocket>(qobject_cast<QSslSocket*>(server.nextPendingConnection()));
             QObject::connect(receiver.get(), &network::FramedSocket::MessageReceived,
                 receiver.get(), [this](network::MessageType, const QByteArray& payload) {
                     messages.push_back(payload);
                 });
             QObject::connect(receiver.get(), &network::FramedSocket::Failed,
                 receiver.get(), [this](const QString& message) { error = message; });
-            ASSERT_TRUE(Wait([this] { return sender.state() == QAbstractSocket::ConnectedState; }));
+            ASSERT_TRUE(Wait([this] { return sender.isEncrypted(); }));
         }
     };
 }

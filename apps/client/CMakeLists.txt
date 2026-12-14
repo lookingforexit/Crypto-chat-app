@@ -13,6 +13,8 @@ else()
 endif()
 
 if(BUILD_APPS)
+    target_sources(chat_client_core PRIVATE src/auth_client.cpp)
+    target_link_libraries(chat_client_core PUBLIC CryptoChat::Network)
     add_executable(chat_client src/gui/main.cpp)
     target_link_libraries(chat_client PRIVATE CryptoChat::Client CryptoChat::Network Qt6::Widgets)
 endif()
