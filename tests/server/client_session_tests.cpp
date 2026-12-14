@@ -17,6 +17,7 @@ namespace {
 
     class Users final : public server::UserStore, public server::ContactStore {
     public:
+        std::future<bool> IsContact(server::UserID, server::UserID) override { throw std::logic_error("unexpected contact check"); }
         std::int64_t contact_user{};
         network::ContactRequest contact_request;
         std::promise<network::ContactReply> contact_result;

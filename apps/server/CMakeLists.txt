@@ -9,6 +9,7 @@ add_library(chat_server_core STATIC
     src/session_server.cpp
     src/password.cpp
     src/postgres_users.cpp
+    src/room_server.cpp
     src/client_session.cpp
     src/auth_session.cpp
 )

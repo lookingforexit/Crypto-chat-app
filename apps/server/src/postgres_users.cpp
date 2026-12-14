@@ -134,6 +134,20 @@ namespace server {
                 return user;
             }
 
+            bool IsContact(UserID user, UserID peer) {
+                RequireConnected();
+                QSqlQuery query(database_);
+                Check(query.prepare(QStringLiteral(
+                    "SELECT 1 FROM contacts WHERE low_id = :low AND high_id = :high AND accepted = TRUE")));
+                query.bindValue(QStringLiteral(":low"), static_cast<qlonglong>(std::min(user, peer)));
+                query.bindValue(QStringLiteral(":high"), static_cast<qlonglong>(std::max(user, peer)));
+                Check(query.exec());
+                const bool found = query.next();
+                Check(!query.lastError().isValid());
+
+                return found;
+            }
+
             network::ContactReply Contacts(UserID user, const network::ContactRequest& request) {
                 RequireConnected();
                 network::ContactReply reply{request.action};
@@ -344,6 +358,16 @@ namespace server {
 
         return impl_->Submit([user, request = std::move(request)](Connection& connection) {
             return connection.Contacts(user, request);
+        });
+    }
+
+    std::future<bool> PostgresUsers::IsContact(UserID user, UserID peer) {
+        if (user <= 0 || peer <= 0 || user == peer) {
+            throw std::invalid_argument("invalid contact users");
+        }
+
+        return impl_->Submit([user, peer](Connection& connection) {
+            return connection.IsContact(user, peer);
         });
     }
 

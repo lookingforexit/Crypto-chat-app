@@ -192,3 +192,12 @@ TEST(SessionRouter, SessionLimitIsReleasedAfterRemoval) {
     EXPECT_TRUE(router.RemoveSession(Session(0)).empty());
     EXPECT_NO_THROW(router.AddSession(Session(1024), 1, 2));
 }
+
+TEST_F(SessionRouterTest, DeliveryReceiptOnlyRoutesBetweenSessionParticipants) {
+    const network::Message receipt{network::MessageType::TransferReceived,
+        network::EncodeSessionMessage(network::MessageType::TransferReceived, {Session(), QByteArray(16, 'x')})};
+    EXPECT_EQ(router.Route(1, receipt).receiver, 2);
+    EXPECT_EQ(router.Route(2, receipt).receiver, 1);
+    EXPECT_THROW((void)router.Route(3, receipt), std::invalid_argument);
+    EXPECT_THROW((void)router.Route(1, {network::MessageType::TransferReceived, QByteArray(31, '\0')}), std::invalid_argument);
+}

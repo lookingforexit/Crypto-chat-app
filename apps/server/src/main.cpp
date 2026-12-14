@@ -9,6 +9,7 @@
 #include "network/framed_socket.hpp"
 #include "network/tls.hpp"
 #include "server/client_session.hpp"
+#include "server/room_server.hpp"
 #include "server/postgres_users.hpp"
 #include "server/rabbitmq_broker.hpp"
 #include "server/session_server.hpp"
@@ -66,6 +67,7 @@ int main(int argc, char* argv[]) {
     }
 
     server::SessionServer sessions(*broker);
+    server::RoomServer rooms(sessions, *users);
     struct Connection {
         QPointer<network::FramedSocket> socket;
         std::unique_ptr<server::ClientSession> session;
@@ -78,6 +80,14 @@ int main(int argc, char* argv[]) {
                 events.push_back({client, std::move(*reply), false});
             }
         }
+        for (const auto& [client, connection] : connections) {
+            if (const auto& user = connection.session->CurrentUser()) {
+                rooms.Bind(client, *user);
+            }
+        }
+        rooms.Tick();
+        auto room_events = rooms.TakeEvents();
+        events.insert(events.end(), std::make_move_iterator(room_events.begin()), std::make_move_iterator(room_events.end()));
         for (const auto& event : events) {
             const auto found = connections.find(event.client);
             if (found == connections.end() || !found->second.socket) {
@@ -155,6 +165,7 @@ int main(int argc, char* argv[]) {
             QObject::connect(connection, &network::FramedSocket::Disconnected, &app, [&, connection, client] {
                 connections.erase(client);
                 try {
+                    rooms.RemoveClient(client);
                     sessions.RemoveClient(client);
                 } catch (const std::exception& error) {
                     QTextStream(stderr) << error.what() << '\n';
@@ -165,6 +176,17 @@ int main(int argc, char* argv[]) {
             QObject::connect(connection, &network::FramedSocket::MessageReceived, connection,
                 [&, connection, timer, client](network::MessageType type, const QByteArray& payload) {
                     try {
+                        if (type == network::MessageType::RoomRequest) {
+                            const auto& user = connections.at(client).session->CurrentUser();
+                            if (!user) {
+                                throw std::logic_error("user isnt authenticated");
+                            }
+                            rooms.Bind(client, *user);
+                            rooms.Handle(client, network::DecodeRoomRequest(payload));
+                            flush();
+
+                            return;
+                        }
                         const auto reply = connections.at(client).session->Handle({type, payload});
                         if (reply && !connection->Send(reply->type, reply->payload)) {
                             connection->Disconnect();

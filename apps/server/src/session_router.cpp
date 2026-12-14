@@ -39,7 +39,7 @@ namespace server {
         if (type == network::MessageType::PublishChunk) {
             id = network::DecodeChunkMessage(message.payload).session_id;
         } else if (type == network::MessageType::KeyExchange ||
-                   type == network::MessageType::Control) {
+                   type == network::MessageType::Control || type == network::MessageType::TransferReceived) {
             const auto [session_id, data] = network::DecodeSessionMessage(type, message.payload);
             id = session_id;
             const auto&[initiator, responder] = FindSession(id, sender);

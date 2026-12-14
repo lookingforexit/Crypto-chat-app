@@ -67,3 +67,11 @@ TEST(PostgresContacts, OperationsRequireConnectedDatabase) {
         EXPECT_THROW((void)users.Contacts(1, {action, "ALICE"}).get(), std::logic_error);
     }
 }
+
+TEST(PostgresRooms, AcceptedContactLookupValidatesParticipantsAndNeedsConnection) {
+    server::PostgresUsers users;
+    EXPECT_THROW((void)users.IsContact(0, 1), std::invalid_argument);
+    EXPECT_THROW((void)users.IsContact(1, -1), std::invalid_argument);
+    EXPECT_THROW((void)users.IsContact(1, 1), std::invalid_argument);
+    EXPECT_THROW((void)users.IsContact(1, 2).get(), std::logic_error);
+}

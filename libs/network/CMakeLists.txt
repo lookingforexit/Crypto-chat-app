@@ -4,6 +4,7 @@ add_library(chat_network STATIC
     src/framed_socket.cpp
     src/frame.cpp
     src/session_message.cpp
+    src/room_message.cpp
     src/contact_message.cpp
     src/auth_message.cpp
 )

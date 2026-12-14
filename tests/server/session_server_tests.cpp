@@ -6,6 +6,7 @@
 #include <sstream>
 #include <stdexcept>
 #include "client/secure_chat_session.hpp"
+#include "client/text_chat.hpp"
 #include "server/session_server.hpp"
 
 namespace {
@@ -608,4 +609,55 @@ TEST_F(SessionServerTest, SecureChatPassesThroughServerAndBrokerWithoutPlaintext
     for (const auto& [name, queue] : broker.queues) {
         EXPECT_TRUE(queue.empty());
     }
+}
+
+TEST_F(SessionServerTest, TextTravelsThroughBrokerAndIsDeletedAfterRecipientAcknowledgement) {
+    const protocol::SessionParams params{crypto::Algorithm::Camellia, 32, crypto::modes::CipherMode::CBC, crypto::padding::PaddingMode::PKCS7};
+    client::SecureChatSession alice(protocol::Role::Initiator, params, Session());
+    client::SecureChatSession bob(protocol::Role::Responder, params, Session());
+    const auto request = alice.CreateRequest();
+    server.Handle(first, {network::MessageType::KeyExchange, network::EncodeSessionMessage(network::MessageType::KeyExchange, {Session(), Array(request)})});
+    const auto routed_request = network::DecodeSessionMessage(network::MessageType::KeyExchange, Take(network::MessageType::KeyExchange, second).payload);
+    const auto response = bob.AcceptRequest(Bytes(routed_request.data));
+    server.Handle(second, {network::MessageType::KeyExchange, network::EncodeSessionMessage(network::MessageType::KeyExchange, {Session(), Array(response)})});
+    const auto routed_response = network::DecodeSessionMessage(network::MessageType::KeyExchange, Take(network::MessageType::KeyExchange, first).payload);
+    alice.AcceptResponse(Bytes(routed_response.data));
+    client::TextChat outgoing(alice, Session());
+    client::TextChat incoming(bob, Session());
+    const auto text = QByteArray("Привет\n") + QByteArray(20000, 'x');
+    const QByteArray reply("Reply 🌍");
+    outgoing.Send(text);
+    incoming.Send(reply);
+    unsigned received = 0;
+    unsigned delivered = 0;
+    unsigned publications = 0;
+    for (unsigned step = 0; step < 5000 && (received != 2 || delivered != 2); ++step) {
+        for (const auto client : {first, second}) {
+            auto output = (client == first ? outgoing : incoming).TakeUpdates();
+            for (const auto& event : output.events) {
+                if (event.state == client::TextState::Received) {
+                    ++received;
+                    EXPECT_EQ(event.text, client == first ? reply : text);
+                }
+                if (event.state == client::TextState::Delivered) ++delivered;
+            }
+            for (const auto& message : output.messages) {
+                if (message.type == network::MessageType::PublishChunk) ++publications;
+                server.Handle(client, message);
+            }
+        }
+        server.Tick(now);
+        for (const auto& event : server.TakeEvents()) {
+            ASSERT_FALSE(event.disconnect);
+            (event.client == first ? outgoing : incoming).Handle(event.message);
+        }
+    }
+    EXPECT_EQ(received, 2);
+    EXPECT_EQ(delivered, 2);
+    EXPECT_GT(publications, 2);
+    EXPECT_EQ(broker.publications, publications);
+    for (unsigned i = 0; i < 20; ++i) server.Tick(now);
+    EXPECT_EQ(broker.acknowledgements.size(), publications);
+    EXPECT_TRUE(broker.pending.empty());
+    for (const auto& [queue, chunks] : broker.queues) EXPECT_TRUE(chunks.empty());
 }

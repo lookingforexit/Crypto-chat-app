@@ -244,7 +244,7 @@ TEST(NetworkSession, RejectsInvalidControlTypeAndNestedOfferSession) {
 }
 
 TEST(NetworkSession, EveryUnknownFrameTypeIsRejected) {
-    for (unsigned type = static_cast<unsigned>(network::MessageType::ContactReply) + 1; type <= 255; ++type) {
+    for (unsigned type = static_cast<unsigned>(network::MessageType::TransferReceived) + 1; type <= 255; ++type) {
         EXPECT_THROW((void)network::EncodeFrame(static_cast<network::MessageType>(type), {}), std::invalid_argument);
         auto bytes = QByteArray::fromHex("0000000100");
         bytes[4] = static_cast<char>(type);
@@ -264,4 +264,25 @@ TEST(NetworkSession, SessionClosedHasExactSizeAndWireFormat) {
     ASSERT_EQ(decoded.size(), 1);
     EXPECT_EQ(decoded[0].type, network::MessageType::SessionClosed);
     EXPECT_EQ(decoded[0].payload, bytes);
+}
+
+TEST(NetworkSession, TransferReceiptHasExactLengthAndSurvivesFrameSplits) {
+    protocol::SessionID id{};
+    id[0] = std::byte{1};
+    const QByteArray transfer(16, 'x');
+    const auto data = network::EncodeSessionMessage(network::MessageType::TransferReceived, {id, transfer});
+    EXPECT_EQ(data.size(), 32);
+    EXPECT_EQ(network::DecodeSessionMessage(network::MessageType::TransferReceived, data).data, transfer);
+    for (qsizetype size = 0; size < data.size(); ++size) {
+        EXPECT_THROW((void)network::DecodeSessionMessage(network::MessageType::TransferReceived, QByteArrayView(data).first(size)), std::invalid_argument);
+    }
+    EXPECT_THROW((void)network::DecodeSessionMessage(network::MessageType::TransferReceived, data + 'x'), std::invalid_argument);
+    const auto frame = network::EncodeFrame(network::MessageType::TransferReceived, data);
+    for (qsizetype split = 0; split <= frame.size(); ++split) {
+        network::FrameDecoder decoder;
+        auto messages = decoder.Feed(QByteArrayView(frame).first(split));
+        messages.append(decoder.Feed(QByteArrayView(frame).sliced(split)));
+        ASSERT_EQ(messages.size(), 1);
+        EXPECT_EQ(messages[0].type, network::MessageType::TransferReceived);
+    }
 }

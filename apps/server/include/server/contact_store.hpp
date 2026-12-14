@@ -8,6 +8,7 @@ namespace server {
     class ContactStore {
     public:
         virtual ~ContactStore() = default;
+        virtual std::future<bool> IsContact(UserID user, UserID peer) = 0;
         virtual std::future<network::ContactReply> Contacts(UserID user, network::ContactRequest request) = 0;
     };
 }

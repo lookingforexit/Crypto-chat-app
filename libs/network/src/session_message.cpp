@@ -48,6 +48,9 @@ namespace network {
             const auto data = QByteArrayView(message.data);
 
             switch (type) {
+                case MessageType::TransferReceived:
+                    ValidateSize(data, 16, 16);
+                    return;
                 case MessageType::KeyExchange:
                     ValidateSize(data, 5 + 256 + 32, 5 + 256 + 32);
                     if (static_cast<quint8>(data[0]) > 1) {

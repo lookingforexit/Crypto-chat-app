@@ -21,6 +21,9 @@ namespace network {
         LoginReply = 13,
         ContactRequest = 14,
         ContactReply = 15,
+        RoomRequest = 16,
+        RoomEvent = 17,
+        TransferReceived = 18,
     };
 
     inline constexpr qsizetype kMaxPayloadSize = 64 << 10;

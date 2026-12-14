@@ -37,6 +37,9 @@ namespace server {
         [[nodiscard]]
         std::future<network::ContactReply> Contacts(UserID user, network::ContactRequest request) override;
 
+        [[nodiscard]]
+        std::future<bool> IsContact(UserID user, UserID peer) override;
+
     private:
         class Impl;
         std::unique_ptr<Impl> impl_;

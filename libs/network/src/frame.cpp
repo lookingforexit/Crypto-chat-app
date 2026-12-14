@@ -7,7 +7,7 @@
 namespace network {
     namespace {
         void ValidateType(MessageType type) {
-            if (static_cast<quint8>(type) == 3 || static_cast<quint8>(type) > static_cast<quint8>(MessageType::ContactReply)) {
+            if (static_cast<quint8>(type) == 3 || static_cast<quint8>(type) > static_cast<quint8>(MessageType::TransferReceived)) {
                 throw std::invalid_argument("invalid network msg type");
             }
         }

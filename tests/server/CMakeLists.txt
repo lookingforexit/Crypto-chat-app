@@ -7,6 +7,7 @@ add_executable(server_tests
     session_server_tests.cpp
     password_tests.cpp
     postgres_users_tests.cpp
+    room_server_tests.cpp
     client_session_tests.cpp
     auth_session_tests.cpp
 )
