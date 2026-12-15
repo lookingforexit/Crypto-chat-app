@@ -346,3 +346,59 @@ TEST_F(RoomServerTest, SessionClosureAlsoReleasesRoomReservation) {
     EXPECT_EQ(Event(events[1]).state, network::RoomState::Closed);
     EXPECT_EQ(Create().size(), 2);
 }
+
+TEST_F(RoomServerTest, MultipleChatsAreIndependentAndDuplicatePairsAreRejected) {
+    const auto first = Create();
+    const auto first_id = Event(first[0]).id;
+    rooms.Handle(alice, {network::RoomAction::Create, {}, 30, Params()});
+    Pump();
+    const auto second = rooms.TakeEvents();
+    ASSERT_EQ(second.size(), 2);
+    const auto second_id = Event(second[0]).id;
+    EXPECT_NE(first_id, second_id);
+    rooms.Handle(bob, {network::RoomAction::Create, {}, 10, Params()});
+    const auto duplicate = rooms.TakeEvents();
+    ASSERT_EQ(duplicate.size(), 1);
+    EXPECT_EQ(Event(duplicate[0]).status, network::RoomStatus::Busy);
+    rooms.Handle(bob, {network::RoomAction::Join, first_id});
+    rooms.Handle(eve, {network::RoomAction::Join, second_id});
+    Pump();
+    EXPECT_TRUE(sessions.IsReady(first_id));
+    EXPECT_TRUE(sessions.IsReady(second_id));
+    (void)rooms.TakeEvents();
+    rooms.Handle(bob, {network::RoomAction::Close, first_id});
+    Pump();
+    EXPECT_FALSE(sessions.IsReady(first_id));
+    EXPECT_TRUE(sessions.IsReady(second_id));
+    const auto closed = rooms.TakeEvents();
+    ASSERT_EQ(closed.size(), 2);
+    for (const auto& event : closed) {
+        EXPECT_EQ(Event(event).id, first_id);
+    }
+    rooms.RemoveClient(alice);
+    Pump();
+    EXPECT_FALSE(sessions.IsReady(second_id));
+}
+
+TEST_F(RoomServerTest, LimitsRoomsPerClientIncludingInvitations) {
+    for (int i = 0; i < 8; ++i) {
+        const auto client = sessions.AddClient();
+        sessions.Handle(client, {network::MessageType::Hello, {}});
+        rooms.Bind(client, {100 + i, "contact"});
+        rooms.Handle(alice, {network::RoomAction::Create, {}, 100 + i, Params()});
+        Pump();
+        const auto invitation = rooms.TakeEvents();
+        ASSERT_EQ(invitation.size(), 2);
+        EXPECT_EQ(Event(invitation[0]).status, network::RoomStatus::Success);
+    }
+    rooms.Handle(alice, {network::RoomAction::Create, {}, 20, Params()});
+    rooms.Handle(bob, {network::RoomAction::Create, {}, 10, Params()});
+    const auto errors = rooms.TakeEvents();
+    ASSERT_EQ(errors.size(), 2);
+    for (const auto& event : errors) {
+        EXPECT_EQ(Event(event).status, network::RoomStatus::Busy);
+    }
+    rooms.RemoveClient(alice);
+    Pump();
+    EXPECT_EQ(rooms.TakeEvents().size(), 8);
+}

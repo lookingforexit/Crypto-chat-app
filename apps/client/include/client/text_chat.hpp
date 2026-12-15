@@ -4,6 +4,7 @@
 #include <chrono>
 #include <deque>
 #include <sstream>
+#include "client/chat_file.hpp"
 #include "client/secure_chat_session.hpp"
 #include "network/session_message.hpp"
 
@@ -19,6 +20,7 @@ namespace client {
         QByteArray text{};
         std::uint64_t done{};
         std::uint64_t total{};
+        std::shared_ptr<ChatFile> file{};
     };
 
     struct TextUpdates {
@@ -36,6 +38,7 @@ namespace client {
     public:
         TextChat(SecureChatSession& session, protocol::SessionID id);
         void Send(const QByteArray& text, const std::atomic_bool* cancel = nullptr);
+        void SendFile(const QString& path, const std::atomic_bool* cancel = nullptr);
         void Handle(const network::Message& message, const std::atomic_bool* cancel = nullptr);
         void CancelAll();
         void Tick(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
@@ -47,7 +50,7 @@ namespace client {
     private:
         struct Outgoing {
             protocol::TransferID id{};
-            std::unique_ptr<std::stringstream> stream;
+            std::shared_ptr<ChatFile> stream;
             std::uint64_t total{};
             std::uint64_t published{};
             std::optional<protocol::TransferChunk> pending;
@@ -55,7 +58,7 @@ namespace client {
             std::chrono::steady_clock::time_point deadline;
         };
         struct Incoming {
-            std::unique_ptr<std::stringstream> stream;
+            std::shared_ptr<ChatFile> stream;
             std::uint64_t total{};
             std::chrono::steady_clock::time_point deadline;
         };

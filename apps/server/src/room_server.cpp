@@ -16,20 +16,29 @@ namespace server {
     }
 
     bool RoomServer::Busy(ClientID client) const {
+        std::size_t count = 0;
         for (const auto& [owner, pending] : pending_) {
-            if (owner == client || pending.peer == client) {
-
-                return true;
-            }
+            count += owner == client || pending.peer == client;
         }
         for (const auto& [id, room] : rooms_) {
-            if (room.clients[0] == client || room.clients[1] == client) {
+            count += room.clients[0] == client || room.clients[1] == client;
+        }
+
+        return count >= 8;
+    }
+
+    bool RoomServer::Exists(ClientID first, ClientID second) const {
+        for (const auto& [owner, pending] : pending_) {
+            if ((owner == first && pending.peer == second) || (owner == second && pending.peer == first)) {
 
                 return true;
             }
         }
+        return std::ranges::any_of(rooms_, [&](const auto& entry) {
+            const auto& clients = entry.second.clients;
 
-        return false;
+            return (clients[0] == first && clients[1] == second) || (clients[0] == second && clients[1] == first);
+        });
     }
 
     void RoomServer::Error(ClientID client, network::RoomStatus status) {
@@ -96,7 +105,7 @@ namespace server {
         }
         (void)network::EncodeRoomRequest(request);
         if (request.action == network::RoomAction::Create) {
-            if (Busy(client) || rooms_.size() + pending_.size() >= 32) {
+            if (pending_.contains(client) || Busy(client) || rooms_.size() + pending_.size() >= 32) {
                 Error(client, network::RoomStatus::Busy);
 
                 return;
@@ -112,7 +121,7 @@ namespace server {
                     peer = id;
                 }
             }
-            if (peer == 0 || Busy(peer)) {
+            if (peer == 0 || Busy(peer) || Exists(client, peer)) {
                 Error(client, peer == 0 ? network::RoomStatus::Offline : network::RoomStatus::Busy);
 
                 return;

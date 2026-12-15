@@ -13,6 +13,7 @@ namespace client {
         TextWorker(std::shared_ptr<SecureChatSession> session, protocol::SessionID id);
         ~TextWorker();
         void Send(QByteArray text);
+        void SendFile(QString path);
         void Handle(network::Message message);
         void Cancel();
         [[nodiscard]]
@@ -20,13 +21,13 @@ namespace client {
 
     private:
         void Run();
-        void Submit(std::variant<QByteArray, network::Message> command);
+        void Submit(std::variant<QByteArray, QString, network::Message> command);
 
         std::shared_ptr<SecureChatSession> session_;
         TextChat chat_;
         std::mutex mutex_;
         std::condition_variable ready_;
-        std::deque<std::variant<QByteArray, network::Message>> commands_;
+        std::deque<std::variant<QByteArray, QString, network::Message>> commands_;
         TextUpdates updates_;
         std::atomic_bool cancel_{};
         bool failed_{};

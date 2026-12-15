@@ -1,3 +1,4 @@
+#include <QFile>
 #include <gtest/gtest.h>
 #include <thread>
 #include "client/text_worker.hpp"
@@ -238,4 +239,58 @@ TEST(TextWorker, ProcessesMessageOffThreadAndStopsDuringCancellation) {
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
     EXPECT_TRUE(cancelled);
+}
+
+TEST(ChatFiles, BinaryAndEmptyRoundTrip) {
+    for (const auto size : {0, 1, 65537}) {
+        QTemporaryDir directory;
+        const auto path = directory.filePath(QStringLiteral("sample.bin"));
+        const auto encoded = QFile::encodeName(path);
+        std::string original(static_cast<std::size_t>(size), '\0');
+        for (std::size_t i = 0; i < original.size(); ++i) {
+            original[i] = static_cast<char>(i % 256);
+        }
+        {
+            std::ofstream output(encoded.constData(), std::ios::binary);
+            output.write(original.data(), static_cast<std::streamsize>(original.size()));
+        }
+        Pair pair;
+        pair.first->SendFile(path);
+        for (unsigned i = 0; i < 10000; ++i) {
+            const auto a = pair.Relay(*pair.first, *pair.second, pair.alice_events);
+            const auto b = pair.Relay(*pair.second, *pair.first, pair.bob_events);
+            if (!a && !b) {
+                break;
+            }
+        }
+        std::shared_ptr<client::ChatFile> received;
+        for (const auto& event : pair.bob_events) {
+            if (event.file) {
+                received = event.file;
+            }
+        }
+        ASSERT_TRUE(received);
+        EXPECT_EQ(received->name, QStringLiteral("sample.bin"));
+        const auto saved = directory.filePath(QStringLiteral("saved.bin"));
+        received->Save(saved);
+        const auto saved_path = QFile::encodeName(saved);
+        std::ifstream input(saved_path.constData(), std::ios::binary);
+        const std::string actual{std::istreambuf_iterator<char>(input), {}};
+        EXPECT_EQ(actual, original);
+        EXPECT_FALSE(pair.first->Sending());
+    }
+}
+
+TEST(ChatFiles, RejectsMalformedPayloadAndCancellation) {
+    for (const auto& payload : {std::string{}, std::string(11, '\0'), std::string("\1\0\1\0\0\0\0\0\0\0\0/\1", 13)}) {
+        std::istringstream input(payload);
+        EXPECT_THROW(client::DecodeFile(input, nullptr), std::invalid_argument);
+    }
+    QTemporaryDir directory;
+    const auto path = directory.filePath(QStringLiteral("file.bin"));
+    const auto encoded = QFile::encodeName(path);
+    { std::ofstream output(encoded.constData()); }
+    std::atomic_bool cancel{true};
+    EXPECT_THROW(client::EncodeFile(path, &cancel), client::OperationCancelled);
+    EXPECT_THROW(client::EncodeFile(directory.path(), nullptr), std::invalid_argument);
 }

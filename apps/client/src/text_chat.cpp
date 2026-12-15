@@ -65,12 +65,30 @@ namespace client {
         }
         const auto payload = EncodeText(text);
         std::istringstream input(std::string(payload.constData(), static_cast<std::size_t>(payload.size())));
-        auto stream = std::make_unique<std::stringstream>();
-        const auto offer = session_.PrepareTransfer(input, *stream, cancel);
+        auto stream = std::make_shared<ChatFile>();
+        const auto offer = session_.PrepareTransfer(input, stream->stream, cancel);
         const auto message = protocol::DecodeControlMessage(offer, id_);
         const auto& header = std::get<protocol::TransferOffer>(message.payload).message.header;
         outgoing_.emplace(Outgoing{header.transfer_id, std::move(stream), header.ciphertext_size, 0, {}, false, Deadline()});
         updates_.events.push_back({header.transfer_id, TextState::Sending, true, text, 0, header.ciphertext_size});
+        Control(offer);
+        Next();
+    }
+
+    void TextChat::SendFile(const QString& path, const std::atomic_bool* cancel) {
+        if (outgoing_) {
+            throw std::logic_error("message is already sending");
+        }
+        auto input = EncodeFile(path, cancel);
+        auto stream = std::make_shared<ChatFile>();
+        const auto offer = session_.PrepareTransfer(input->stream, stream->stream, cancel);
+        const auto message = protocol::DecodeControlMessage(offer, id_);
+        const auto& header = std::get<protocol::TransferOffer>(message.payload).message.header;
+        outgoing_.emplace(Outgoing{header.transfer_id, std::move(stream), header.ciphertext_size, 0, {}, false, Deadline()});
+        input->stream.clear();
+        input->stream.seekg(0);
+        auto file = DecodeFile(input->stream, nullptr);
+        updates_.events.push_back({.id = header.transfer_id, .state = TextState::Sending, .outgoing = true, .total = header.ciphertext_size, .file = std::move(file)});
         Control(offer);
         Next();
     }
@@ -136,17 +154,34 @@ namespace client {
 
             return;
         }
-        std::ostringstream plaintext;
+        ChatFile plaintext;
         try {
-            session_.DecryptTransfer(id, plaintext, cancel);
+            session_.DecryptTransfer(id, plaintext.stream, cancel);
         } catch (const OperationCancelled&) {
             Cancel(id, TextState::Cancelled);
 
             return;
         }
-        const auto bytes = plaintext.str();
-        const auto text = DecodeText(QByteArrayView(bytes.data(), static_cast<qsizetype>(bytes.size())));
-        updates_.events.push_back({.id = id, .state = TextState::Received, .outgoing = false, .text = text, .done = received, .total = received});
+        plaintext.stream.clear();
+        plaintext.stream.seekg(0);
+        if (plaintext.stream.peek() == 1) {
+            std::shared_ptr<ChatFile> file;
+            try {
+                file = DecodeFile(plaintext.stream, cancel);
+            } catch (const OperationCancelled&) {
+                Cancel(id, TextState::Cancelled);
+
+                return;
+            }
+            updates_.events.push_back({.id = id, .state = TextState::Received, .outgoing = false, .done = received, .total = received, .file = std::move(file)});
+        } else {
+            if (received > kMaxTextCiphertext) {
+                throw std::length_error("text ciphertext is too big");
+            }
+            const std::string bytes{std::istreambuf_iterator<char>(plaintext.stream), {}};
+            const auto text = DecodeText(QByteArrayView(bytes.data(), static_cast<qsizetype>(bytes.size())));
+            updates_.events.push_back({.id = id, .state = TextState::Received, .outgoing = false, .text = text, .done = received, .total = received});
+        }
         Receipt(id);
         Remember(id, true);
         incoming_.erase(found);
@@ -208,7 +243,7 @@ namespace client {
         for (const auto& entry : processed) {
             if (const auto* offer = std::get_if<protocol::TransferOffer>(&entry.payload)) {
                 const auto& header = offer->message.header;
-                if (header.ciphertext_size == 0 || header.ciphertext_size > kMaxTextCiphertext) {
+                if (header.ciphertext_size == 0 || header.ciphertext_size > kMaxFileSize + 288) {
                     throw std::length_error("text ciphertext is too big");
                 }
                 if (std::ranges::any_of(processed, [&](const protocol::ControlMessage& pending) {
@@ -220,8 +255,8 @@ namespace client {
                     updates_.events.push_back({.id = header.transfer_id, .state = TextState::Cancelled, .outgoing = false});
                     continue;
                 }
-                auto stream = std::make_unique<std::stringstream>();
-                session_.StartReceive(header.transfer_id, *stream);
+                auto stream = std::make_shared<ChatFile>();
+                session_.StartReceive(header.transfer_id, stream->stream);
                 incoming_.emplace(header.transfer_id, Incoming{std::move(stream), header.ciphertext_size, Deadline()});
                 updates_.events.push_back({.id = header.transfer_id, .state = TextState::Receiving, .outgoing = false, .text = {}, .done = 0, .total = header.ciphertext_size});
             } else if (const auto* cancelled = std::get_if<protocol::TransferCancel>(&entry.payload)) {

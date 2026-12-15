@@ -1,4 +1,5 @@
 #include <QApplication>
+#include <cstring>
 #include <QCommandLineParser>
 #include <QMessageBox>
 #include <QFormLayout>
@@ -12,11 +13,13 @@
 #include <QWidget>
 #include <QTreeWidget>
 #include <QComboBox>
-#include <QPlainTextEdit>
-#include <QProgressBar>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QDialog>
+#include <QTabWidget>
+#include "client/gui/chat_pane.hpp"
+#include "client/history_store.hpp"
 #include "client/auth_client.hpp"
-#include "client/room_client.hpp"
-#include "client/text_worker.hpp"
 #include "network/framed_socket.hpp"
 #include "network/contact_message.hpp"
 #include "network/tls.hpp"
@@ -115,46 +118,20 @@ int main(int argc, char* argv[]) {
     settings->addRow(QStringLiteral("Padding"), padding);
     auto* room_actions = new QHBoxLayout;
     auto* create_room = new QPushButton(QStringLiteral("Create secret chat"), room_panel);
-    auto* join_room = new QPushButton(QStringLiteral("Join"), room_panel);
-    auto* close_room = new QPushButton(QStringLiteral("Close / Decline"), room_panel);
     room_actions->addWidget(create_room);
-    room_actions->addWidget(join_room);
-    room_actions->addWidget(close_room);
     auto* room_status = new QLabel(QStringLiteral("No secret chat"), room_panel);
     room_status->setWordWrap(true);
     room_layout->addLayout(settings);
     room_layout->addLayout(room_actions);
     room_layout->addWidget(room_status);
     layout->addWidget(contacts_panel);
-    auto* chat_panel = new QWidget(&window);
-    auto* chat_layout = new QVBoxLayout(chat_panel);
-    chat_layout->setContentsMargins(0, 0, 0, 0);
-    auto* history = new QTreeWidget(chat_panel);
-    history->setHeaderLabels({QStringLiteral("Message"), QStringLiteral("Status")});
-    history->setRootIsDecorated(false);
-    history->setWordWrap(true);
-    history->setColumnWidth(0, 420);
-    auto* composer = new QPlainTextEdit(chat_panel);
-    composer->setPlaceholderText(QStringLiteral("Message (up to 64 KiB UTF-8)"));
-    composer->setMaximumHeight(90);
-    auto* text_actions = new QHBoxLayout;
-    auto* send_text = new QPushButton(QStringLiteral("Send"), chat_panel);
-    auto* cancel_text = new QPushButton(QStringLiteral("Cancel transfers"), chat_panel);
-    text_actions->addWidget(send_text);
-    text_actions->addWidget(cancel_text);
-    auto* send_progress = new QProgressBar(chat_panel);
-    send_progress->setFormat(QStringLiteral("Sending: %p%"));
-    send_progress->setValue(0);
-    auto* receive_progress = new QProgressBar(chat_panel);
-    receive_progress->setFormat(QStringLiteral("Receiving: %p%"));
-    receive_progress->setValue(0);
-    chat_layout->addWidget(history);
-    chat_layout->addWidget(composer);
-    chat_layout->addLayout(text_actions);
-    chat_layout->addWidget(send_progress);
-    chat_layout->addWidget(receive_progress);
+    auto* show_history = new QPushButton(QStringLiteral("History"), contacts_panel);
+    contacts_panel->layout()->addWidget(show_history);
+    auto* chats = new QTabWidget(&window);
+    chats->setTabsClosable(true);
+    chats->setMovable(true);
     layout->addWidget(room_panel);
-    layout->addWidget(chat_panel);
+    layout->addWidget(chats);
     layout->addWidget(status);
     layout->addStretch();
     auto* socket = new QSslSocket;
@@ -163,27 +140,46 @@ int main(int argc, char* argv[]) {
     auto* timer = new QTimer(&window);
     timer->setSingleShot(true);
     client::AuthClient auth;
-    client::RoomClient room;
-    std::unique_ptr<client::TextWorker> text_worker;
-    bool text_pending = false;
-    QTreeWidgetItem* sending_item = nullptr;
-    std::map<protocol::TransferID, QTreeWidgetItem*> text_items;
-    const auto reset_text = [&] {
-        text_worker.reset();
-        if (sending_item) {
-            sending_item->setText(1, QStringLiteral("Failed: chat closed"));
+    std::map<protocol::SessionID, client::ChatPane*> panes;
+    const auto remove_chat = [&](const protocol::SessionID& id) {
+        const auto found = panes.find(id);
+        if (found == panes.end()) {
+
+            return;
         }
-        for (const auto& [id, item] : text_items) {
-            if (item->data(0, Qt::UserRole).toInt() == static_cast<int>(client::TextState::Receiving)) {
-                item->setText(1, QStringLiteral("Failed: chat closed"));
-                item->setData(0, Qt::UserRole, static_cast<int>(client::TextState::Failed));
-            }
+        auto* pane = found->second;
+        pane->Stop();
+        chats->removeTab(chats->indexOf(pane));
+        pane->deleteLater();
+        panes.erase(found);
+    };
+    const auto reset_chats = [&] {
+        while (!panes.empty()) {
+            const auto id = panes.begin()->first;
+            remove_chat(id);
         }
-        sending_item = nullptr;
-        text_pending = false;
-        composer->clear();
-        send_progress->setValue(0);
-        receive_progress->setValue(0);
+    };
+    client::HistoryStore history_store;
+    std::vector<std::future<void>> history_writes;
+    std::optional<std::future<std::vector<client::HistoryEntry>>> history_load;
+    std::optional<std::future<std::shared_ptr<client::ChatFile>>> history_file;
+    client::HistoryScope history_scope;
+    std::vector<client::HistoryEntry> history_entries;
+    auto* archive = new QDialog(&window);
+    archive->setWindowTitle(QStringLiteral("Message history — latest 100"));
+    archive->resize(720, 480);
+    auto* archive_layout = new QVBoxLayout(archive);
+    auto* archive_list = new QTreeWidget(archive);
+    archive_list->setHeaderLabels({QStringLiteral("Message / file"), QStringLiteral("State"), QStringLiteral("Time")});
+    archive_list->setColumnWidth(0, 350);
+    archive_layout->addWidget(archive_list);
+    auto* archive_hint = new QLabel(QStringLiteral("Double-click a file to save it"), archive);
+    archive_layout->addWidget(archive_hint);
+    const auto server_identity = [&] {
+        return host->text().trimmed().toLower() + QStringLiteral(":") + QString::number(port->value());
+    };
+    const auto same_history_user = [&] {
+        return auth.CurrentUser() && auth.CurrentUser()->user_id == history_scope.owner && server_identity() == history_scope.server;
     };
     bool room_pending = false;
     auto* room_timer = new QTimer(&window);
@@ -203,8 +199,14 @@ int main(int argc, char* argv[]) {
         login_button->setEnabled(ready);
         const bool authenticated = auth.State() == client::AuthState::Authenticated;
         contacts_panel->setVisible(authenticated);
+        if (!authenticated) {
+            archive->hide();
+            archive_list->clear();
+            history_entries.clear();
+        }
         contacts_panel->setEnabled(authenticated && !contact_pending);
         const auto* selected = contacts->currentItem();
+        show_history->setEnabled(authenticated && selected && !history_load && !history_file);
         const bool incoming = selected && selected->data(0, Qt::UserRole).toInt() == static_cast<int>(network::ContactState::Incoming);
         const bool accepted = selected && selected->data(0, Qt::UserRole).toInt() == static_cast<int>(network::ContactState::Accepted);
         accept_contact->setEnabled(incoming);
@@ -212,19 +214,10 @@ int main(int argc, char* argv[]) {
         remove_contact->setEnabled(accepted);
         next_contacts->setEnabled(more_contacts);
         room_panel->setVisible(authenticated);
-        chat_panel->setVisible(authenticated && (room.Current().has_value() || history->topLevelItemCount() != 0));
-        composer->setEnabled(text_worker && !text_pending && !room_pending);
-        send_text->setEnabled(text_worker && !text_pending && !room_pending);
-        bool receiving = false;
-        for (const auto& [id, item] : text_items) {
-            receiving = receiving || item->data(0, Qt::UserRole).toInt() == static_cast<int>(client::TextState::Receiving);
-        }
-        cancel_text->setEnabled(text_worker && (text_pending || receiving));
-        create_room->setEnabled(authenticated && accepted && !room.Current() && !room_pending && !contact_pending);
-        join_room->setEnabled(room.Current() && room.Current()->state == network::RoomState::Invited && !room_pending);
-        close_room->setEnabled(room.Current().has_value() && !room_pending);
+        chats->setVisible(authenticated && !panes.empty());
+        create_room->setEnabled(authenticated && accepted && panes.size() < 8 && !room_pending && !contact_pending);
         for (auto* combo : {algorithm, key_size, mode, padding}) {
-            combo->setEnabled(!room.Current() && !room_pending);
+            combo->setEnabled(!room_pending);
         }
         button->setText(disconnected ? QStringLiteral("Connect") : QStringLiteral("Disconnect"));
     };
@@ -232,8 +225,7 @@ int main(int argc, char* argv[]) {
         connection->Disconnect();
         timer->stop();
         auth.Reset();
-        reset_text();
-        room.Reset();
+        reset_chats();
         room_pending = false;
         room_timer->stop();
         room_status->setText(QStringLiteral("No secret chat"));
@@ -254,101 +246,99 @@ int main(int argc, char* argv[]) {
 
         return true;
     };
-    QObject::connect(send_text, &QPushButton::clicked, &window, [&] {
-        if (!text_worker || text_pending || room_pending) {
+    QObject::connect(show_history, &QPushButton::clicked, &window, [&] {
+        const auto* selected = contacts->currentItem();
+        if (!auth.CurrentUser() || !selected || history_load || history_file) {
 
             return;
         }
-        const auto text = composer->toPlainText().toUtf8();
+        history_scope = {server_identity(), auth.CurrentUser()->user_id, selected->data(0, Qt::UserRole + 1).toLongLong()};
         try {
-            text_worker->Send(text);
-            sending_item = new QTreeWidgetItem(history, {QStringLiteral("You: %1").arg(QString::fromUtf8(text)), QStringLiteral("Encrypting...")});
-            sending_item->setData(0, Qt::UserRole, static_cast<int>(client::TextState::Sending));
-            text_pending = true;
-            composer->clear();
-            send_progress->setValue(0);
-            history->scrollToItem(sending_item);
+            history_load = history_store.Load(history_scope);
+            archive_list->clear();
+            history_entries.clear();
+            archive_hint->setText(QStringLiteral("Loading history..."));
+            archive->show();
             update();
-        } catch (const std::invalid_argument&) {
-            room_status->setText(QStringLiteral("Enter a message of 1-65536 UTF-8 bytes"));
         } catch (const std::exception& error) {
-            fail(QString::fromUtf8(error.what()));
+            room_status->setText(QString::fromUtf8(error.what()));
         }
     });
-    QObject::connect(cancel_text, &QPushButton::clicked, &window, [&] {
-        if (text_worker) {
-            text_worker->Cancel();
+    QObject::connect(archive_list, &QTreeWidget::itemDoubleClicked, &window, [&](QTreeWidgetItem* item, int) {
+        const auto index = static_cast<std::size_t>(item->data(0, Qt::UserRole).toULongLong());
+        if (!same_history_user() || history_file || index >= history_entries.size() || history_entries[index].name.isEmpty()) {
+
+            return;
+        }
+        try {
+            history_file = history_store.File(history_scope, history_entries[index]);
+            archive_hint->setText(QStringLiteral("Loading file..."));
+        } catch (const std::exception& error) {
+            archive_hint->setText(QString::fromUtf8(error.what()));
+        }
+    });
+    QObject::connect(chats, &QTabWidget::tabCloseRequested, &window, [&](int index) {
+        if (auto* pane = dynamic_cast<client::ChatPane*>(chats->widget(index))) {
+            pane->Close();
+        }
+    });
+    QObject::connect(chats, &QTabWidget::currentChanged, &window, [&](int index) {
+        if (index >= 0) {
+            chats->setTabText(index, chats->widget(index)->property("peer").toString());
         }
     });
     auto* text_timer = new QTimer(&window);
     text_timer->setInterval(20);
     QObject::connect(text_timer, &QTimer::timeout, &window, [&] {
-        if (!text_worker) {
-
-            return;
-        }
-        auto output = text_worker->TakeUpdates();
-        if (!output.error.empty()) {
-            fail(QString::fromUtf8(output.error.data(), static_cast<qsizetype>(output.error.size())));
-
-            return;
-        }
-        for (const auto& message : output.messages) {
-            if (!send(message)) {
-
-                return;
-            }
-        }
-        for (const auto& event : output.events) {
-            QTreeWidgetItem* item = nullptr;
-            if (event.outgoing) {
-                const auto found = text_items.find(event.id);
-                item = found == text_items.end() ? sending_item : found->second;
-            } else {
-                auto& stored = text_items[event.id];
-                if (!stored) {
-                    stored = new QTreeWidgetItem(history, {QStringLiteral("Receiving message..."), QStringLiteral("Receiving")});
-                }
-                item = stored;
-            }
-            if (!item) {
+        for (auto it = history_writes.begin(); it != history_writes.end();) {
+            if (it->wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+                ++it;
                 continue;
             }
-            if (event.id != protocol::TransferID{}) {
-                text_items[event.id] = item;
+            try {
+                it->get();
+            } catch (const std::exception& error) {
+                room_status->setText(QStringLiteral("History wasnt saved: %1").arg(QString::fromUtf8(error.what())));
             }
-            item->setData(0, Qt::UserRole, static_cast<int>(event.state));
-            const auto progress = event.total == 0 ? 0 : static_cast<int>(100 * event.done / event.total);
-            (event.outgoing ? send_progress : receive_progress)->setValue(progress);
-            switch (event.state) {
-                case client::TextState::Sending: item->setText(1, QStringLiteral("Sending %1%").arg(progress)); break;
-                case client::TextState::Receiving: item->setText(1, QStringLiteral("Receiving %1%").arg(progress)); break;
-                case client::TextState::WaitingReceipt: item->setText(1, QStringLiteral("Waiting for recipient")); break;
-                case client::TextState::Delivered: item->setText(1, QStringLiteral("Delivered")); break;
-                case client::TextState::Received:
-                    item->setText(0, QStringLiteral("%1: %2").arg(QString::fromStdString(room.Current()->login), QString::fromUtf8(event.text)));
-                    item->setText(1, QStringLiteral("Received"));
-                    break;
-                case client::TextState::Cancelled: item->setText(1, QStringLiteral("Cancelled")); break;
-                case client::TextState::Failed: item->setText(1, QStringLiteral("Failed: timed out")); break;
-            }
-            if (event.outgoing && (event.state == client::TextState::Delivered || event.state == client::TextState::Cancelled || event.state == client::TextState::Failed)) {
-                text_pending = false;
-                sending_item = nullptr;
-            }
-            history->scrollToItem(item);
+            it = history_writes.erase(it);
         }
-        for (int index = 0; history->topLevelItemCount() > 200 && index < history->topLevelItemCount();) {
-            auto* item = history->topLevelItem(index);
-            const auto state = static_cast<client::TextState>(item->data(0, Qt::UserRole).toInt());
-            if (item != sending_item && state != client::TextState::Sending && state != client::TextState::Receiving && state != client::TextState::WaitingReceipt) {
-                std::erase_if(text_items, [item](const auto& entry) { return entry.second == item; });
-                delete history->takeTopLevelItem(index);
-            } else {
-                ++index;
+        if (history_load && history_load->wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            try {
+                auto entries = history_load->get();
+                if (same_history_user()) {
+                    history_entries = std::move(entries);
+                    for (std::size_t i = 0; i < history_entries.size(); ++i) {
+                        const auto& entry = history_entries[i];
+                        auto* item = new QTreeWidgetItem(archive_list, {
+                            (entry.outgoing ? QStringLiteral("You: ") : QStringLiteral("Peer: ")) +
+                            (entry.name.isEmpty() ? entry.text : QStringLiteral("File: ") + entry.name), entry.state, entry.time});
+                        item->setData(0, Qt::UserRole, static_cast<qulonglong>(i));
+                    }
+                    archive_hint->setText(QStringLiteral("Double-click a file to save it. Sending means delivery wasnt confirmed."));
+                }
+            } catch (const std::exception& error) {
+                archive_hint->setText(QString::fromUtf8(error.what()));
             }
+            history_load.reset();
+            update();
         }
-        update();
+        if (history_file && history_file->wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            try {
+                const auto file = history_file->get();
+                history_file.reset();
+                if (same_history_user()) {
+                    const auto path = QFileDialog::getSaveFileName(archive, QStringLiteral("Save history file"), QFileInfo(file->name).fileName());
+                    if (!path.isEmpty()) {
+                        file->Save(path);
+                    }
+                    archive_hint->setText(QStringLiteral("Double-click a file to save it"));
+                }
+            } catch (const std::exception& error) {
+                archive_hint->setText(QString::fromUtf8(error.what()));
+            }
+            history_file.reset();
+            update();
+        }
     });
     text_timer->start();
     const auto room_request = [&](network::RoomAction action) {
@@ -360,7 +350,7 @@ int main(int argc, char* argv[]) {
             network::RoomRequest request{action};
             if (action == network::RoomAction::Create) {
                 const auto* selected = contacts->currentItem();
-                if (room.Current() || !selected || selected->data(0, Qt::UserRole).toInt() != static_cast<int>(network::ContactState::Accepted)) {
+                if (!selected || selected->data(0, Qt::UserRole).toInt() != static_cast<int>(network::ContactState::Accepted)) {
 
                     return;
                 }
@@ -369,12 +359,6 @@ int main(int argc, char* argv[]) {
                     static_cast<std::size_t>(16 + 8 * key_size->currentIndex()),
                     static_cast<crypto::modes::CipherMode>(mode->currentIndex()),
                     static_cast<crypto::padding::PaddingMode>(padding->currentIndex())};
-            } else {
-                if (!room.Current()) {
-
-                    return;
-                }
-                request.id = room.Current()->id;
             }
             if (!send({network::MessageType::RoomRequest, network::EncodeRoomRequest(request)})) {
 
@@ -389,8 +373,6 @@ int main(int argc, char* argv[]) {
         }
     };
     QObject::connect(create_room, &QPushButton::clicked, &window, [&] { room_request(network::RoomAction::Create); });
-    QObject::connect(join_room, &QPushButton::clicked, &window, [&] { room_request(network::RoomAction::Join); });
-    QObject::connect(close_room, &QPushButton::clicked, &window, [&] { room_request(network::RoomAction::Close); });
     QObject::connect(room_timer, &QTimer::timeout, &window, [&] { fail(QStringLiteral("Secret chat timed out. Reconnect to try again")); });
     const auto contact_request = [&](network::ContactAction action, std::int64_t after = 0) {
         if (auth.State() != client::AuthState::Authenticated || contact_pending) {
@@ -482,95 +464,83 @@ int main(int argc, char* argv[]) {
             try {
                 if (type == network::MessageType::RoomEvent) {
                     const auto event = network::DecodeRoomEvent(payload);
-                    room_pending = false;
-                    room_timer->stop();
                     if (event.status != network::RoomStatus::Success) {
-                        switch (event.status) {
-                            case network::RoomStatus::Offline: room_status->setText(QStringLiteral("Contact is offline")); break;
-                            case network::RoomStatus::NotContact: room_status->setText(QStringLiteral("Accepted contact is required")); break;
-                            case network::RoomStatus::Busy: room_status->setText(QStringLiteral("Participant is busy or has multiple connections")); break;
-                            case network::RoomStatus::NotFound: room_status->setText(QStringLiteral("Chat wasnt found")); break;
-                            default: room_status->setText(QStringLiteral("Unable to create or join chat")); break;
-                        }
+                        room_pending = false;
+                        room_timer->stop();
+                        room_status->setText(event.status == network::RoomStatus::Offline ? "Contact is offline" :
+                            event.status == network::RoomStatus::NotContact ? "Accepted contact is required" :
+                            event.status == network::RoomStatus::Busy ? "Chat already exists, chat limit reached, or participant is busy" :
+                            "Unable to update secret chat");
                         update();
 
                         return;
                     }
-                    if (event.state == network::RoomState::Closed && room.Current() && room.Current()->id == event.id) {
-                        reset_text();
-                    }
-                    if (event.state == network::RoomState::Waiting || event.state == network::RoomState::Invited) {
-                        reset_text();
-                        text_items.clear();
-                        history->clear();
-                    }
-                    const auto outgoing = room.Apply(event);
                     if (event.state == network::RoomState::Closed) {
-                        room_status->setText(QStringLiteral("Secret chat closed"));
+                        remove_chat(event.id);
                     } else {
-                        algorithm->setCurrentIndex(static_cast<int>(event.params.algorithm));
-                        key_size->setCurrentIndex(static_cast<int>((event.params.key_size - 16) / 8));
-                        mode->setCurrentIndex(static_cast<int>(event.params.cipher_mode));
-                        padding->setCurrentIndex(static_cast<int>(event.params.padding_mode));
-                        const auto peer = QString::fromStdString(event.login);
                         if (event.state == network::RoomState::Waiting) {
-                            room_status->setText(QStringLiteral("Waiting for %1 to join").arg(peer));
-                            room_timer->start(65000);
-                        } else if (event.state == network::RoomState::Invited) {
-                            room_status->setText(QStringLiteral("Invitation from %1. Review settings and join").arg(peer));
-                            room_timer->start(65000);
-                        } else {
-                            room_status->setText(QStringLiteral("Exchanging keys with %1...").arg(peer));
-                            room_timer->start(10000);
+                            room_pending = false;
+                            room_timer->stop();
                         }
-                    }
-                    if (outgoing && !send(*outgoing)) {
+                        auto found = panes.find(event.id);
+                        if (found == panes.end()) {
+                            if (event.state != network::RoomState::Waiting && event.state != network::RoomState::Invited) {
+                                throw std::invalid_argument("unknown chat");
+                            }
+                            if (panes.size() >= 8 || !auth.CurrentUser()) {
+                                (void)send({network::MessageType::RoomRequest, network::EncodeRoomRequest({network::RoomAction::Close, event.id})});
 
-                        return;
+                                return;
+                            }
+                            const client::HistoryScope scope{server_identity(), auth.CurrentUser()->user_id, event.peer};
+                            auto* pane = new client::ChatPane(chats,
+                                [&](const network::Message& message) {
+                                    if (!connection->Send(message.type, message.payload)) {
+                                        QTimer::singleShot(0, &window, [&] { fail("Unable to send chat message"); });
+                                    }
+                                },
+                                [&, scope](client::HistoryEntry entry) {
+                                    history_writes.push_back(history_store.Save(scope, std::move(entry)));
+                                },
+                                [&, id = event.id] {
+                                    const auto found = panes.find(id);
+                                    if (found != panes.end() && chats->currentWidget() != found->second) {
+                                        chats->setTabText(chats->indexOf(found->second), found->second->property("peer").toString() + " *");
+                                    }
+                                });
+                            pane->setProperty("peer", QString::fromStdString(event.login));
+                            panes.emplace(event.id, pane);
+                            const auto index = chats->addTab(pane, QString::fromStdString(event.login));
+                            if (event.state == network::RoomState::Waiting || panes.size() == 1) {
+                                chats->setCurrentIndex(index);
+                            } else {
+                                chats->setTabText(index, QString::fromStdString(event.login) + " (invitation)");
+                            }
+                            found = panes.find(event.id);
+                        }
+                        found->second->Apply(event);
                     }
                     update();
 
                     return;
                 }
                 if (type == network::MessageType::SessionClosed) {
-                    const auto id = network::DecodeSessionClosed(payload);
-                    if (room.Current() && room.Current()->id == id) {
-                        reset_text();
-                        room.Close(id);
-                        room_pending = false;
-                        room_timer->stop();
-                        room_status->setText(QStringLiteral("Secret chat closed"));
-                        update();
-                    }
-
-                    return;
-                }
-                if (type == network::MessageType::KeyExchange) {
-                    const auto message = network::DecodeSessionMessage(type, payload);
-                    if (!room.Current() || room.Current()->id != message.session_id) {
-
-                        return;
-                    }
-                    const auto outgoing = room.Exchange(message);
-                    if (outgoing && !send(*outgoing)) {
-
-                        return;
-                    }
-                    if (room.IsReady()) {
-                        room_timer->stop();
-                        if (!text_worker) {
-                            text_worker = std::make_unique<client::TextWorker>(room.SharedSession(), room.Current()->id);
-                        }
-                        room_status->setText(QStringLiteral("Secret chat with %1 is ready").arg(QString::fromStdString(room.Current()->login)));
-                    }
+                    remove_chat(network::DecodeSessionClosed(payload));
                     update();
 
                     return;
                 }
-                if (type == network::MessageType::Control || type == network::MessageType::DeliverChunk ||
-                    type == network::MessageType::ChunkPublished || type == network::MessageType::TransferReceived) {
-                    if (text_worker) {
-                        text_worker->Handle({type, payload});
+                if (type == network::MessageType::KeyExchange || type == network::MessageType::Control ||
+                    type == network::MessageType::DeliverChunk || type == network::MessageType::ChunkPublished ||
+                    type == network::MessageType::TransferReceived) {
+                    if (payload.size() < 16) {
+                        throw std::invalid_argument("invalid chat message");
+                    }
+                    protocol::SessionID id;
+                    std::memcpy(id.data(), payload.constData(), id.size());
+                    const auto found = panes.find(id);
+                    if (found != panes.end()) {
+                        found->second->Handle({type, payload});
                     }
 
                     return;
@@ -675,8 +645,7 @@ int main(int argc, char* argv[]) {
     QObject::connect(connection, &network::FramedSocket::Disconnected, &window, [&] {
         timer->stop();
         auth.Reset();
-        reset_text();
-        room.Reset();
+        reset_chats();
         room_pending = false;
         room_timer->stop();
         room_status->setText(QStringLiteral("No secret chat"));
@@ -695,7 +664,7 @@ int main(int argc, char* argv[]) {
     window.show();
     const auto result = QApplication::exec();
     text_timer->stop();
-    text_worker.reset();
+    reset_chats();
     QObject::disconnect(connection, nullptr, &window, nullptr);
     QObject::disconnect(contacts, nullptr, &window, nullptr);
 

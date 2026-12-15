@@ -36,6 +36,7 @@ namespace server {
         };
 
         bool Busy(ClientID client) const;
+        bool Exists(ClientID first, ClientID second) const;
         void Error(ClientID client, network::RoomStatus status);
         void Notify(const Room& room, std::size_t participant, network::RoomState state);
         void Close(const protocol::SessionID& id);

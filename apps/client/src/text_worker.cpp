@@ -25,7 +25,7 @@ namespace client {
         worker_.join();
     }
 
-    void TextWorker::Submit(std::variant<QByteArray, network::Message> command) {
+    void TextWorker::Submit(std::variant<QByteArray, QString, network::Message> command) {
         {
             std::lock_guard lock(mutex_);
             if (failed_) {
@@ -42,6 +42,10 @@ namespace client {
     void TextWorker::Send(QByteArray text) {
         (void)EncodeText(text);
         Submit(std::move(text));
+    }
+
+    void TextWorker::SendFile(QString path) {
+        Submit(std::move(path));
     }
 
     void TextWorker::Handle(network::Message message) {
@@ -63,7 +67,7 @@ namespace client {
 
     void TextWorker::Run() {
         for (;;) {
-            std::optional<std::variant<QByteArray, network::Message>> command;
+            std::optional<std::variant<QByteArray, QString, network::Message>> command;
             {
                 std::unique_lock lock(mutex_);
                 ready_.wait_for(lock, std::chrono::milliseconds(100), [&] { return stopping_ || cancel_.load() || !commands_.empty(); });
@@ -83,6 +87,12 @@ namespace client {
                     if (const auto* text = std::get_if<QByteArray>(&*command)) {
                         try {
                             chat_.Send(*text, &cancel_);
+                        } catch (const OperationCancelled&) {
+                            cancelled_send = true;
+                        }
+                    } else if (const auto* path = std::get_if<QString>(&*command)) {
+                        try {
+                            chat_.SendFile(*path, &cancel_);
                         } catch (const OperationCancelled&) {
                             cancelled_send = true;
                         }
