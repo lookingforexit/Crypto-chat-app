@@ -45,6 +45,7 @@ TEST(HistoryStore, PostgreSqlRoundTripAndAccountIsolation) {
     entry.state = "Sending";
     store.Save(scope, entry).get();
     entry.state = "Delivered";
+    entry.has_content = false;
     entry.text.clear();
     store.Save(scope, entry).get();
     const auto entries = store.Load(scope).get();
@@ -54,6 +55,7 @@ TEST(HistoryStore, PostgreSqlRoundTripAndAccountIsolation) {
     EXPECT_TRUE(store.Load({scope.server, 3, 2}).get().empty());
     EXPECT_TRUE(store.Load({scope.server, 1, 3}).get().empty());
     EXPECT_TRUE(store.Load({scope.server + "other", 1, 2}).get().empty());
+    entry.has_content = true;
     entry.transfer = QByteArray(16, 'f');
     entry.state = "Received";
     entry.file = std::make_shared<client::ChatFile>();
@@ -66,6 +68,15 @@ TEST(HistoryStore, PostgreSqlRoundTripAndAccountIsolation) {
     const std::string bytes{std::istreambuf_iterator<char>(file->stream), {}};
     EXPECT_EQ(bytes, std::string("\0\1\0", 3));
     EXPECT_THROW(store.File({scope.server, 3, 2}, entry).get(), std::runtime_error);
+    {
+        client::HistoryStore reopened;
+        const auto restored = reopened.Load(scope).get();
+        EXPECT_EQ(restored.size(), 2);
+        const auto restored_file = reopened.File(scope, entry).get();
+        restored_file->stream.seekg(0);
+        const std::string restored_bytes{std::istreambuf_iterator<char>(restored_file->stream), {}};
+        EXPECT_EQ(restored_bytes, bytes);
+    }
     entry.transfer = QByteArray(16, 'e');
     entry.file = std::make_shared<client::ChatFile>();
     store.Save(scope, entry).get();

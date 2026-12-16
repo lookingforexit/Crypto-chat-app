@@ -21,12 +21,20 @@ namespace client {
         std::uint64_t done{};
         std::uint64_t total{};
         std::shared_ptr<ChatFile> file{};
+        std::string error{};
+    };
+
+    struct CryptoProgress {
+        std::uint64_t done{};
+        std::uint64_t total{};
     };
 
     struct TextUpdates {
         std::vector<network::Message> messages;
         std::vector<TextEvent> events;
         std::string error;
+        std::optional<CryptoProgress> encryption;
+        std::optional<CryptoProgress> decryption;
     };
 
     [[nodiscard]]
@@ -36,7 +44,8 @@ namespace client {
 
     class TextChat final {
     public:
-        TextChat(SecureChatSession& session, protocol::SessionID id);
+        TextChat(SecureChatSession& session, protocol::SessionID id,
+                 std::function<void(bool, std::uint64_t, std::uint64_t)> progress = {});
         void Send(const QByteArray& text, const std::atomic_bool* cancel = nullptr);
         void SendFile(const QString& path, const std::atomic_bool* cancel = nullptr);
         void Handle(const network::Message& message, const std::atomic_bool* cancel = nullptr);
@@ -81,6 +90,7 @@ namespace client {
         std::map<protocol::TransferID, Incoming> incoming_;
         std::deque<Finished> finished_;
         TextUpdates updates_;
+        std::function<void(bool, std::uint64_t, std::uint64_t)> progress_;
     };
 }
 

@@ -111,6 +111,7 @@ TEST_P(SecureChatCiphers, BidirectionalFileTransfer) {
         EXPECT_EQ(receiver.ReceivedBytes(id), header.ciphertext_size);
         std::ostringstream output;
         receiver.DecryptTransfer(id, output);
+        receiver.FinishReceiving(id);
         EXPECT_EQ(output.str(), plain);
         EXPECT_TRUE(receiver.AcceptControl(offer).empty());
         EXPECT_THROW(receiver.DecryptTransfer(id, output), std::invalid_argument);
@@ -211,6 +212,7 @@ TEST_F(SecureChatTest, CancelledPreparationDoesNotLeaveControlGap) {
     EXPECT_TRUE(output.str().empty());
     cancel = false;
     bob.DecryptTransfer(id, output, &cancel);
+    bob.FinishReceiving(id);
     EXPECT_EQ(output.str(), "hello");
 }
 
@@ -234,6 +236,7 @@ TEST_F(SecureChatTest, LimitsAndInvalidStreamsDoNotCreateOffers) {
     EXPECT_THROW(bob.DecryptTransfer(id, received), std::invalid_argument);
     std::ostringstream output;
     bob.DecryptTransfer(id, output);
+    bob.FinishReceiving(id);
     EXPECT_EQ(output.str(), "hello");
 }
 
@@ -242,7 +245,7 @@ namespace {
         client::SecureChatSession& receiver,
         protocol::SessionParams params
     ) {
-        auto peer = std::make_unique<protocol::KeyExchangeSession>(protocol::Role::Initiator, params, protocol::SessionID{});
+        auto peer = std::make_unique<protocol::KeyExchangeSession>(protocol::Role::Initiator, params);
         peer->AcceptResponse(receiver.AcceptRequest(peer->CreateRequest()));
 
         return peer;
@@ -432,6 +435,7 @@ TEST_F(SecureChatTest, SimultaneousGapsAreRecoveredWithoutWaitingForNormalQueue)
     Deliver(alice, bob, id);
     std::ostringstream output;
     bob.DecryptTransfer(id, output);
+    bob.FinishReceiving(id);
     EXPECT_EQ(output.str(), "hello");
 }
 
@@ -567,4 +571,129 @@ TEST_F(SecureChatTest, ResendRequiresReadySession) {
     EXPECT_THROW((void)session.CreateResendRequest(), std::logic_error);
     EXPECT_THROW((void)session.TakeResentControls(), std::logic_error);
     EXPECT_FALSE(session.IsClosed());
+}
+
+TEST_F(SecureChatTest, ProgressReportsProcessedBytesForEveryMode) {
+    for (int mode = 0; mode < 7; ++mode) {
+        const auto params = Params(crypto::Algorithm::RC6, static_cast<crypto::modes::CipherMode>(mode));
+        client::SecureChatSession alice(protocol::Role::Initiator, params, {});
+        client::SecureChatSession bob(protocol::Role::Responder, params, {});
+        Exchange(alice, bob);
+        for (const auto size : {0u, 65536u, 131079u}) {
+            SCOPED_TRACE(mode);
+            SCOPED_TRACE(size);
+            const auto plain = Data(size);
+            std::istringstream input(plain);
+            std::stringstream encrypted;
+            std::vector<std::uint64_t> encryption;
+            const auto offer = alice.PrepareTransfer(input, encrypted, nullptr, [&](std::uint64_t done, std::uint64_t total) {
+                EXPECT_EQ(total, size);
+                EXPECT_LE(done, total);
+                EXPECT_TRUE(encryption.empty() || encryption.back() <= done);
+                encryption.push_back(done);
+            });
+            ASSERT_FALSE(encryption.empty());
+            EXPECT_EQ(encryption.front(), 0);
+            EXPECT_EQ(encryption.back(), size);
+            if (size > 65536) {
+                EXPECT_NE(std::find(encryption.begin(), encryption.end(), 65536), encryption.end());
+            }
+            const auto id = OfferID(bob.AcceptControl(offer));
+            std::stringstream received;
+            bob.StartReceive(id, received);
+            Deliver(alice, bob, id);
+            std::ostringstream output;
+            std::vector<std::uint64_t> decryption;
+            bob.DecryptTransfer(id, output, nullptr, [&](std::uint64_t done, std::uint64_t total) {
+                EXPECT_EQ(total, encrypted.str().size());
+                EXPECT_LE(done, total);
+                EXPECT_TRUE(decryption.empty() || decryption.back() <= done);
+                decryption.push_back(done);
+            });
+            bob.FinishReceiving(id);
+            ASSERT_FALSE(decryption.empty());
+            EXPECT_EQ(decryption.front(), 0);
+            EXPECT_EQ(decryption.back(), encrypted.str().size());
+            EXPECT_EQ(output.str(), plain);
+            alice.FinishSending(id);
+        }
+    }
+}
+
+TEST_F(SecureChatTest, CancelDuringEncryptionAndDecryptionDoesNotReportCompletion) {
+    client::SecureChatSession alice(protocol::Role::Initiator, Params(), {});
+    client::SecureChatSession bob(protocol::Role::Responder, Params(), {});
+    Exchange(alice, bob);
+    const auto plain = Data(131079);
+    std::istringstream input(plain);
+    std::stringstream cancelled;
+    std::atomic_bool cancel{false};
+    std::uint64_t last = 0;
+    EXPECT_THROW((void)alice.PrepareTransfer(input, cancelled, &cancel, [&](std::uint64_t done, std::uint64_t) {
+        last = done;
+        if (done != 0) {
+            cancel.store(true);
+        }
+    }), client::OperationCancelled);
+    EXPECT_GT(last, 0);
+    EXPECT_LT(last, plain.size());
+    cancel.store(false);
+    std::stringstream encrypted;
+    const auto id = OfferID(bob.AcceptControl(alice.PrepareTransfer(input, encrypted)));
+    std::stringstream received;
+    bob.StartReceive(id, received);
+    Deliver(alice, bob, id);
+    std::ostringstream output;
+    EXPECT_THROW(bob.DecryptTransfer(id, output, &cancel, [&](std::uint64_t done, std::uint64_t) {
+        last = done;
+        if (done != 0) {
+            cancel.store(true);
+        }
+    }), client::OperationCancelled);
+    EXPECT_GT(last, 0);
+    EXPECT_LT(last, encrypted.str().size());
+    cancel.store(false);
+    std::ostringstream retried;
+    bob.DecryptTransfer(id, retried, &cancel);
+    bob.FinishReceiving(id);
+    EXPECT_EQ(retried.str(), plain);
+}
+
+TEST_F(SecureChatTest, FailedFlushDoesNotReportEncryptionComplete) {
+    class FailedFlush final : public std::stringbuf {
+        int sync() override { return -1; }
+    };
+    client::SecureChatSession alice(protocol::Role::Initiator, Params(), {});
+    client::SecureChatSession bob(protocol::Role::Responder, Params(), {});
+    Exchange(alice, bob);
+    for (const auto size : {0u, 65537u}) {
+        FailedFlush buffer;
+        std::istringstream input(Data(size));
+        std::iostream output(&buffer);
+        bool complete = false;
+        EXPECT_THROW((void)alice.PrepareTransfer(input, output, nullptr, [&](std::uint64_t done, std::uint64_t total) {
+            complete = done == total;
+        }), std::runtime_error);
+        EXPECT_FALSE(complete);
+    }
+}
+
+TEST_F(SecureChatTest, CancellationAfterDecryptionBeforePayloadProcessing) {
+    client::SecureChatSession alice(protocol::Role::Initiator, Params(), {});
+    client::SecureChatSession bob(protocol::Role::Responder, Params(), {});
+    Exchange(alice, bob);
+    std::istringstream input("message");
+    auto encrypted = File("encrypted");
+    auto received = File("received");
+    const auto offer = alice.PrepareTransfer(input, encrypted);
+    const auto id = OfferID(bob.AcceptControl(offer));
+    bob.StartReceive(id, received);
+    Deliver(alice, bob, id);
+    std::ostringstream output;
+    EXPECT_THROW(bob.FinishReceiving(id), std::logic_error);
+    bob.DecryptTransfer(id, output);
+    EXPECT_EQ(output.str(), "message");
+    EXPECT_NO_THROW((void)alice.AcceptControl(bob.CancelTransfer(id)));
+    EXPECT_FALSE(alice.IsClosed());
+    EXPECT_FALSE(bob.IsClosed());
 }

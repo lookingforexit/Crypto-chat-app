@@ -11,14 +11,14 @@ TEST(SessionKeys, SharedSecretHashProducesSameKeyForBothRoles) {
             request.session_params = {algorithm, size, crypto::modes::CipherMode::CBC, crypto::padding::PaddingMode::PKCS7};
             auto response = request;
             response.type = protocol::KeyExchangeType::Response;
-            const auto first = protocol::DeriveSessionKeys(64, {}, request, response, protocol::Role::Initiator);
-            const auto second = protocol::DeriveSessionKeys(64, {}, request, response, protocol::Role::Responder);
+            const auto first = protocol::DeriveSessionKeys(64, request, response, protocol::Role::Initiator);
+            const auto second = protocol::DeriveSessionKeys(64, request, response, protocol::Role::Responder);
             const auto digest = crypto::Sha256(crypto::DiffieHellman::Encode(64));
             EXPECT_EQ(first.encryption, second.encryption);
             EXPECT_EQ(first.encryption, (std::vector<std::byte>(digest.begin(), digest.begin() + size)));
-            EXPECT_THROW((void)protocol::DeriveSessionKeys(1, {}, request, response, protocol::Role::Initiator), std::invalid_argument);
+            EXPECT_THROW((void)protocol::DeriveSessionKeys(1, request, response, protocol::Role::Initiator), std::invalid_argument);
             response.session_params.key_size = 15;
-            EXPECT_THROW((void)protocol::DeriveSessionKeys(64, {}, request, response, protocol::Role::Initiator), std::invalid_argument);
+            EXPECT_THROW((void)protocol::DeriveSessionKeys(64, request, response, protocol::Role::Initiator), std::invalid_argument);
         }
     }
 }
@@ -31,21 +31,18 @@ TEST(SessionKeys, RejectsInvalidExchangeParameters) {
     auto response = request;
     response.type = protocol::KeyExchangeType::Response;
     const auto derive = [&] {
-        return protocol::DeriveSessionKeys(64, {}, request, response, protocol::Role::Initiator);
+        return protocol::DeriveSessionKeys(64, request, response, protocol::Role::Initiator);
     };
 
-    EXPECT_THROW((void)protocol::DeriveSessionKeys(64, {}, request, response, static_cast<protocol::Role>(2)), std::invalid_argument);
-    EXPECT_THROW((void)protocol::DeriveSessionKeys(0, {}, request, response, protocol::Role::Initiator), std::invalid_argument);
-    EXPECT_THROW((void)protocol::DeriveSessionKeys(-1, {}, request, response, protocol::Role::Initiator), std::invalid_argument);
+    EXPECT_THROW((void)protocol::DeriveSessionKeys(64, request, response, static_cast<protocol::Role>(2)), std::invalid_argument);
+    EXPECT_THROW((void)protocol::DeriveSessionKeys(0, request, response, protocol::Role::Initiator), std::invalid_argument);
+    EXPECT_THROW((void)protocol::DeriveSessionKeys(-1, request, response, protocol::Role::Initiator), std::invalid_argument);
     response.type = protocol::KeyExchangeType::Request;
     EXPECT_THROW((void)derive(), std::invalid_argument);
     response.type = protocol::KeyExchangeType::Response;
     request.type = protocol::KeyExchangeType::Response;
     EXPECT_THROW((void)derive(), std::invalid_argument);
     request.type = protocol::KeyExchangeType::Request;
-    response.salt[0] = std::byte{1};
-    EXPECT_THROW((void)derive(), std::invalid_argument);
-    response.salt = request.salt;
     response.session_params.key_size = 16;
     EXPECT_THROW((void)derive(), std::invalid_argument);
     response.session_params = request.session_params;

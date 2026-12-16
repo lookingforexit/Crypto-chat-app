@@ -6,8 +6,8 @@
 #include "protocol/session_keys.hpp"
 
 namespace network {
-    enum class RoomAction : std::uint8_t { Create, Join, Close };
-    enum class RoomState : std::uint8_t { Waiting, Invited, Ready, Closed };
+    enum class RoomAction : std::uint8_t { Create, Join, Close, Leave, LeaveBoth };
+    enum class RoomState : std::uint8_t { Waiting, Invited, Ready, Closed, Disconnected, WaitingPeer };
     enum class RoomStatus : std::uint8_t { Success, Offline, NotContact, Busy, NotFound, ServerError };
 
     struct RoomRequest {
@@ -25,6 +25,7 @@ namespace network {
         std::int64_t peer{};
         std::string login{};
         protocol::SessionParams params{};
+        protocol::SessionID session_id{};
     };
 
     [[nodiscard]]

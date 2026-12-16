@@ -17,7 +17,7 @@ namespace {
     }
 
     network::Message Exchange(const protocol::SessionID& id, unsigned role = 0) {
-        QByteArray data(293, '\0');
+        QByteArray data(261, '\0');
         data[0] = static_cast<char>(role);
         return {network::MessageType::KeyExchange,
                 network::EncodeSessionMessage(network::MessageType::KeyExchange, {id, data})};

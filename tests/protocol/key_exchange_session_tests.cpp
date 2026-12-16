@@ -23,11 +23,8 @@ SessionParams Params() {
     return {crypto::Algorithm::RC6, 32, crypto::modes::CipherMode::CBC,
         crypto::padding::PaddingMode::PKCS7};
 }
-bool DirectionsMatch(const protocol::SessionKeys& a, const protocol::SessionKeys& b) {
+bool KeysMatch(const protocol::SessionKeys& a, const protocol::SessionKeys& b) {
     return a.encryption == b.encryption;
-}
-void ExpectDirections(const protocol::SessionKeys& a, const protocol::SessionKeys& b) {
-    EXPECT_EQ(a.encryption, b.encryption);
 }
 void ExpectSameKeys(const protocol::SessionKeys& a, const protocol::SessionKeys& b) {
     EXPECT_EQ(a.encryption, b.encryption);
@@ -45,7 +42,7 @@ void Finish(KeyExchangeSession& a, KeyExchangeSession& b, const Bytes& request) 
     a.AcceptResponse(response); ExpectReady(a,b);
     EXPECT_EQ(a.State(), ExchangeState::Ready);
     EXPECT_EQ(b.State(), ExchangeState::Ready);
-    ExpectDirections(a.Keys(), b.Keys());
+    ExpectSameKeys(a.Keys(), b.Keys());
 }
 static_assert(!std::is_copy_constructible_v<KeyExchangeSession>);
 static_assert(!std::is_copy_assignable_v<KeyExchangeSession>);
@@ -62,22 +59,22 @@ TEST_P(SessionConstructor, RejectsInvalidParametersImmediately) {
         case 2: params.cipher_mode = static_cast<crypto::modes::CipherMode>(value); break;
         case 3: params.padding_mode = static_cast<crypto::padding::PaddingMode>(value); break;
     }
-    EXPECT_THROW((void)KeyExchangeSession(static_cast<Role>(role), params, protocol::SessionID{}), std::invalid_argument);
+    EXPECT_THROW((void)KeyExchangeSession(static_cast<Role>(role), params), std::invalid_argument);
 }
 INSTANTIATE_TEST_SUITE_P(Invalid, SessionConstructor, testing::Combine(
     testing::Values(0,1), testing::Range(0,4), testing::Values(-1,7,255,256,257,259,65536)));
 TEST(SessionConstructor, InvalidRoleAndExtremeKeySize) {
     for (int role : {-1,2,255,256})
-        EXPECT_THROW((void)KeyExchangeSession(static_cast<Role>(role), Params(), protocol::SessionID{}), std::invalid_argument);
+        EXPECT_THROW((void)KeyExchangeSession(static_cast<Role>(role), Params()), std::invalid_argument);
     auto params = Params(); params.key_size = std::numeric_limits<std::size_t>::max();
-    EXPECT_THROW((void)KeyExchangeSession(Role::Initiator, params, protocol::SessionID{}), std::invalid_argument);
+    EXPECT_THROW((void)KeyExchangeSession(Role::Initiator, params), std::invalid_argument);
 }
 class SessionExchange : public testing::TestWithParam<std::tuple<int,unsigned,int,int>> {};
 TEST_P(SessionExchange, AllSettingsAndStateTransitions) {
     const auto [algorithm,size,mode,padding] = GetParam();
     const SessionParams params{static_cast<crypto::Algorithm>(algorithm),size,
         static_cast<crypto::modes::CipherMode>(mode),static_cast<crypto::padding::PaddingMode>(padding)};
-    KeyExchangeSession a(Role::Initiator, params, protocol::SessionID{}), b(Role::Responder, params, protocol::SessionID{});
+    KeyExchangeSession a(Role::Initiator, params), b(Role::Responder, params);
     ExpectUnavailable(a,ExchangeState::Created); ExpectUnavailable(b,ExchangeState::Created);
     const auto request = a.CreateRequest();
     ExpectUnavailable(a,ExchangeState::WaitingResponse);
@@ -91,15 +88,15 @@ TEST_P(SessionExchange, AllSettingsAndStateTransitions) {
     EXPECT_EQ(b.State(),ExchangeState::Ready);
     ExpectUnavailable(a,ExchangeState::WaitingResponse);
     const auto res = protocol::DecodeKeyExchange(response);
-    EXPECT_EQ(res.type,KeyExchangeType::Response); EXPECT_EQ(res.salt,req.salt);
+    EXPECT_EQ(res.type,KeyExchangeType::Response);
     a.AcceptResponse(response); ExpectReady(a,b);
     EXPECT_EQ(a.State(),ExchangeState::Ready);
-    EXPECT_EQ(a.Keys().encryption.size(),size); EXPECT_EQ(a.Keys().encryption.size(),size); ExpectDirections(a.Keys(), b.Keys());
+    EXPECT_EQ(a.Keys().encryption.size(),size); EXPECT_EQ(b.Keys().encryption.size(),size); ExpectSameKeys(a.Keys(), b.Keys());
 }
 INSTANTIATE_TEST_SUITE_P(AllParameters, SessionExchange, testing::Combine(
     testing::Values(0,1),testing::Values(16u,24u,32u),testing::Range(0,7),testing::Range(0,4)));
 TEST(SessionState, RejectsAllWrongOperationsWithoutChangingKeys) {
-    KeyExchangeSession a(Role::Initiator,Params(),protocol::SessionID{}),b(Role::Responder,Params(),protocol::SessionID{});
+    KeyExchangeSession a(Role::Initiator,Params()),b(Role::Responder,Params());
     EXPECT_THROW((void)a.AcceptRequest({}),std::logic_error);
     EXPECT_THROW(a.AcceptResponse({}),std::logic_error);
     EXPECT_THROW((void)b.CreateRequest(),std::logic_error);
@@ -127,7 +124,7 @@ TEST(SessionState, RejectsAllWrongOperationsWithoutChangingKeys) {
 class SessionMismatch : public testing::TestWithParam<std::tuple<bool,unsigned>> {};
 TEST_P(SessionMismatch, RejectsValidButUnexpectedParametersAndAllowsRetry) {
     const auto [response_side, field] = GetParam();
-    KeyExchangeSession a(Role::Initiator, Params(), protocol::SessionID{}),b(Role::Responder, Params(), protocol::SessionID{});
+    KeyExchangeSession a(Role::Initiator, Params()),b(Role::Responder, Params());
     const auto request = a.CreateRequest();
     const auto valid = response_side ? b.AcceptRequest(request) : request;
     auto decoded = protocol::DecodeKeyExchange(valid);
@@ -141,7 +138,7 @@ TEST_P(SessionMismatch, RejectsValidButUnexpectedParametersAndAllowsRetry) {
     if (response_side) {
         EXPECT_THROW(a.AcceptResponse(bad),std::invalid_argument);
         ExpectUnavailable(a,ExchangeState::WaitingResponse);
-        a.AcceptResponse(valid); ExpectReady(a,b); ExpectDirections(a.Keys(), b.Keys());
+        a.AcceptResponse(valid); ExpectReady(a,b); ExpectSameKeys(a.Keys(), b.Keys());
     } else {
         EXPECT_THROW((void)b.AcceptRequest(bad),std::invalid_argument);
         ExpectUnavailable(b,ExchangeState::Created); Finish(a,b,request);
@@ -150,7 +147,7 @@ TEST_P(SessionMismatch, RejectsValidButUnexpectedParametersAndAllowsRetry) {
 INSTANTIATE_TEST_SUITE_P(BothDirections, SessionMismatch,
     testing::Combine(testing::Bool(),testing::Range(0u,4u)));
 TEST(SessionValidation, WrongMessageTypeAndEveryInvalidHeaderField) {
-    KeyExchangeSession a(Role::Initiator, Params(), protocol::SessionID{}),b(Role::Responder, Params(), protocol::SessionID{});
+    KeyExchangeSession a(Role::Initiator, Params()),b(Role::Responder, Params());
     const auto request = a.CreateRequest();
     auto wrong = request; wrong[0] = std::byte{1};
     EXPECT_THROW((void)b.AcceptRequest(wrong),std::invalid_argument);
@@ -167,10 +164,10 @@ TEST(SessionValidation, WrongMessageTypeAndEveryInvalidHeaderField) {
         EXPECT_THROW(a.AcceptResponse(bad),std::invalid_argument);
         ExpectUnavailable(a,ExchangeState::WaitingResponse);
     }
-    a.AcceptResponse(response); ExpectReady(a,b);ExpectDirections(a.Keys(), b.Keys());
+    a.AcceptResponse(response); ExpectReady(a,b);ExpectSameKeys(a.Keys(), b.Keys());
 }
 TEST(SessionValidation, EveryTruncatedLengthAndTrailingBytesPreserveState) {
-    KeyExchangeSession a(Role::Initiator, Params(), protocol::SessionID{}),b(Role::Responder, Params(), protocol::SessionID{});
+    KeyExchangeSession a(Role::Initiator, Params()),b(Role::Responder, Params());
     const auto request=a.CreateRequest();
     for(std::size_t n=0;n<request.size();++n) {
         SCOPED_TRACE(n);
@@ -187,24 +184,12 @@ TEST(SessionValidation, EveryTruncatedLengthAndTrailingBytesPreserveState) {
     }
     extended=response;extended.insert(extended.end(),response.begin(),response.end());
     EXPECT_THROW(a.AcceptResponse(extended),std::invalid_argument);
-    a.AcceptResponse(response); ExpectReady(a,b);ExpectDirections(a.Keys(), b.Keys());
-}
-TEST(SessionValidation, EverySaltBitIsCheckedAndRetryRemainsPossible) {
-    KeyExchangeSession a(Role::Initiator, Params(), protocol::SessionID{}),b(Role::Responder, Params(), protocol::SessionID{});
-    const auto response=b.AcceptRequest(a.CreateRequest());
-    for(unsigned bit=0;bit<256;++bit) {
-        SCOPED_TRACE(bit);
-        auto msg=protocol::DecodeKeyExchange(response);
-        msg.salt[bit/8]^=static_cast<std::byte>(1u<<(bit%8));
-        EXPECT_THROW(a.AcceptResponse(protocol::EncodeKeyExchange(msg)),std::invalid_argument);
-        ExpectUnavailable(a,ExchangeState::WaitingResponse);
-    }
-    a.AcceptResponse(response); ExpectReady(a,b);ExpectDirections(a.Keys(), b.Keys());
+    a.AcceptResponse(response); ExpectReady(a,b);ExpectSameKeys(a.Keys(), b.Keys());
 }
 class SessionPublicKey : public testing::TestWithParam<std::tuple<bool,int>> {};
 TEST_P(SessionPublicKey, RejectsInvalidPeerKeyAndPreservesState) {
     const auto [response_side,which]=GetParam();
-    KeyExchangeSession a(Role::Initiator, Params(), protocol::SessionID{}),b(Role::Responder, Params(), protocol::SessionID{});
+    KeyExchangeSession a(Role::Initiator, Params()),b(Role::Responder, Params());
     const auto request=a.CreateRequest();
     const auto valid=response_side?b.AcceptRequest(request):request;
     auto msg=protocol::DecodeKeyExchange(valid);
@@ -217,7 +202,7 @@ TEST_P(SessionPublicKey, RejectsInvalidPeerKeyAndPreservesState) {
     if(response_side) {
         EXPECT_THROW(a.AcceptResponse(bad),std::invalid_argument);
         ExpectUnavailable(a,ExchangeState::WaitingResponse);
-        a.AcceptResponse(valid); ExpectReady(a,b);ExpectDirections(a.Keys(), b.Keys());
+        a.AcceptResponse(valid); ExpectReady(a,b);ExpectSameKeys(a.Keys(), b.Keys());
     } else {
         EXPECT_THROW((void)b.AcceptRequest(bad),std::invalid_argument);
         ExpectUnavailable(b,ExchangeState::Created);Finish(a,b,request);
@@ -226,7 +211,7 @@ TEST_P(SessionPublicKey, RejectsInvalidPeerKeyAndPreservesState) {
 INSTANTIATE_TEST_SUITE_P(BothDirections,SessionPublicKey,testing::Combine(testing::Bool(),testing::Range(0,5)));
 TEST(SessionOwnership, ConstructorCopiesParametersAndInputsAreNotModified) {
     auto params=Params();
-    KeyExchangeSession a(Role::Initiator, params, protocol::SessionID{}),b(Role::Responder, params, protocol::SessionID{});
+    KeyExchangeSession a(Role::Initiator, params),b(Role::Responder, params);
     params.key_size=7;
     auto request=a.CreateRequest();const auto original=request;
     auto storage=request;storage.insert(storage.begin(),std::byte{255});storage.push_back(std::byte{255});
@@ -237,23 +222,13 @@ TEST(SessionOwnership, ConstructorCopiesParametersAndInputsAreNotModified) {
     a.AcceptResponse(response); ExpectReady(a,b);EXPECT_EQ(response,saved_response);
     const auto key=a.Keys();
     request.assign(request.size(),std::byte{0});response.assign(response.size(),std::byte{0});
-    ExpectSameKeys(a.Keys(), key);ExpectDirections(a.Keys(), b.Keys());
-}
-TEST(SessionIsolation, AResponseFromAnotherExchangeIsRejected) {
-    KeyExchangeSession a(Role::Initiator, Params(), protocol::SessionID{}),b(Role::Responder, Params(), protocol::SessionID{});
-    const auto request=a.CreateRequest();
-    // A deterministic different salt avoids probabilistic uniqueness assertions.
-    auto other_request=protocol::DecodeKeyExchange(request);other_request.salt[0]^=std::byte{1};
-    KeyExchangeSession other_b(Role::Responder, Params(), protocol::SessionID{});
-    const auto unrelated=other_b.AcceptRequest(protocol::EncodeKeyExchange(other_request));
-    EXPECT_THROW(a.AcceptResponse(unrelated),std::invalid_argument);
-    ExpectUnavailable(a,ExchangeState::WaitingResponse);Finish(a,b,request);
+    ExpectSameKeys(a.Keys(), key);ExpectSameKeys(a.Keys(), b.Keys());
 }
 class SessionCipher : public testing::TestWithParam<std::tuple<int,unsigned>> {};
 TEST_P(SessionCipher, DerivedKeyEncryptsAndDecryptsBlocks) {
     const auto [alg,size]=GetParam();auto params=Params();
     params.algorithm=static_cast<crypto::Algorithm>(alg);params.key_size=size;
-    KeyExchangeSession a(Role::Initiator, params, protocol::SessionID{}),b(Role::Responder, params, protocol::SessionID{});
+    KeyExchangeSession a(Role::Initiator, params),b(Role::Responder, params);
     Finish(a,b,a.CreateRequest());
     auto make_cipher=[alg]() -> std::unique_ptr<crypto::cipher::SymmetricCipher> {
         if(alg==0)return std::make_unique<crypto::cipher::RC6>();
@@ -269,9 +244,9 @@ INSTANTIATE_TEST_SUITE_P(AlgorithmsAndSizes,SessionCipher,testing::Combine(testi
 TEST(SessionConcurrency, SeparateSessionsCanExchangeInParallel) {
     std::vector<std::future<bool>> jobs;
     for(int i=0;i<4;++i)jobs.push_back(std::async(std::launch::async,[] {
-        KeyExchangeSession a(Role::Initiator, Params(), protocol::SessionID{}),b(Role::Responder, Params(), protocol::SessionID{});
+        KeyExchangeSession a(Role::Initiator, Params()),b(Role::Responder, Params());
         a.AcceptResponse(b.AcceptRequest(a.CreateRequest())); ExpectReady(a,b);
-        return a.State()==ExchangeState::Ready&&DirectionsMatch(a.Keys(),b.Keys());
+        return a.State()==ExchangeState::Ready&&KeysMatch(a.Keys(),b.Keys());
     }));
     for(auto& job:jobs)EXPECT_TRUE(job.get());
 }

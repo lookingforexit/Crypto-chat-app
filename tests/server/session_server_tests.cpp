@@ -5,6 +5,9 @@
 #include <map>
 #include <sstream>
 #include <stdexcept>
+#include <QFile>
+#include "client/room_client.hpp"
+#include "server/room_server.hpp"
 #include "client/secure_chat_session.hpp"
 #include "client/text_chat.hpp"
 #include "server/session_server.hpp"
@@ -284,7 +287,7 @@ TEST_F(SessionServerTest, QueuesAreDistinctAndReadyOnlyAfterBothDeclarations) {
 
 TEST_F(SessionServerTest, ForwardsExchangeWithoutSendingItToBroker) {
     const auto payload = network::EncodeSessionMessage(network::MessageType::KeyExchange,
-        {Session(), QByteArray(293, '\0')});
+        {Session(), QByteArray(261, '\0')});
     server.Handle(first, {network::MessageType::KeyExchange, payload});
     EXPECT_EQ(Take(network::MessageType::KeyExchange, second).payload, payload);
     EXPECT_EQ(broker.publications, 0);
@@ -602,6 +605,7 @@ TEST_F(SessionServerTest, SecureChatPassesThroughServerAndBrokerWithoutPlaintext
     }
 
     receiver.DecryptTransfer(id, output);
+    receiver.FinishReceiving(id);
     sender.FinishSending(id);
     EXPECT_EQ(output.str(), plaintext);
     EXPECT_TRUE(broker.pending.empty());
@@ -660,4 +664,166 @@ TEST_F(SessionServerTest, TextTravelsThroughBrokerAndIsDeletedAfterRecipientAckn
     EXPECT_EQ(broker.acknowledgements.size(), publications);
     EXPECT_TRUE(broker.pending.empty());
     for (const auto& [queue, chunks] : broker.queues) EXPECT_TRUE(chunks.empty());
+}
+
+TEST_F(SessionServerTest, LateMessagesFromClosedSessionAreDiscardedOnlyForItsParticipants) {
+    const auto delivery = Deliver();
+    events.clear();
+    server.CloseSession(Session());
+    EXPECT_NO_THROW(Ack(delivery));
+    EXPECT_NO_THROW(Publish());
+    const auto stranger = server.AddClient();
+    server.Handle(stranger, {network::MessageType::Hello, {}});
+    EXPECT_THROW(server.Handle(stranger, {network::MessageType::AckChunk,
+        network::EncodeChunkAck({Session(), delivery.delivery_id})}), std::invalid_argument);
+    Pump(20);
+    EXPECT_EQ(broker.requeued, (std::vector<std::uint64_t>{delivery.delivery_id}));
+    EXPECT_FALSE(Has(network::MessageType::ChunkPublished, first));
+}
+
+TEST_F(SessionServerTest, FilesAndTextPassThroughRoomExchangeBrokerAndReconnect) {
+    class AcceptedContacts final : public server::ContactStore {
+    public:
+        std::future<bool> IsContact(server::UserID, server::UserID) override { return Ready(true); }
+        std::future<network::ContactReply> Contacts(server::UserID, network::ContactRequest) override {
+            return Ready(network::ContactReply{});
+        }
+    } contacts;
+    server.CloseSession(Session());
+    Pump(20);
+    events.clear();
+    server::RoomServer rooms(server, contacts);
+    rooms.Bind(first, {1, "alice"});
+    rooms.Bind(second, {2, "bob"});
+    const protocol::SessionParams params{crypto::Algorithm::Camellia, 32, crypto::modes::CipherMode::CTR, crypto::padding::PaddingMode::PKCS7};
+    rooms.Handle(first, {network::RoomAction::Create, {}, 2, params});
+    rooms.Tick();
+    client::RoomClient alice;
+    client::RoomClient bob;
+    const auto invitations = rooms.TakeEvents();
+    ASSERT_EQ(invitations.size(), 2);
+    for (const auto& event : invitations) {
+        (void)(event.client == first ? alice : bob).Apply(network::DecodeRoomEvent(event.message.payload));
+    }
+    const auto room_id = alice.Current()->id;
+    protocol::SessionID previous{};
+    QTemporaryDir directory;
+    const auto path = directory.filePath("binary.dat");
+    const auto encoded = QFile::encodeName(path);
+    std::string binary(65539, '\0');
+    for (std::size_t i = 0; i < binary.size() - 3; ++i) {
+        binary[i] = static_cast<char>(i % 256);
+    }
+    {
+        std::ofstream output(encoded.constData(), std::ios::binary);
+        output.write(binary.data(), static_cast<std::streamsize>(binary.size()));
+    }
+    for (unsigned round = 0; round < 2; ++round) {
+        SCOPED_TRACE(round);
+        if (round != 0) {
+            rooms.Handle(first, {network::RoomAction::Join, room_id});
+        }
+        rooms.Handle(second, {network::RoomAction::Join, room_id});
+        for (unsigned step = 0; step < 100 && (!alice.IsReady() || !bob.IsReady()); ++step) {
+            server.Tick(now);
+            rooms.Tick();
+            for (const auto& event : rooms.TakeEvents()) {
+                const auto output = (event.client == first ? alice : bob).Apply(network::DecodeRoomEvent(event.message.payload));
+                if (output) {
+                    server.Handle(event.client, *output);
+                }
+            }
+            for (const auto& event : server.TakeEvents()) {
+                ASSERT_FALSE(event.disconnect);
+                ASSERT_EQ(event.message.type, network::MessageType::KeyExchange);
+                const auto response = (event.client == first ? alice : bob).Exchange(
+                    network::DecodeSessionMessage(event.message.type, event.message.payload));
+                if (response) {
+                    server.Handle(event.client, *response);
+                }
+            }
+        }
+        ASSERT_TRUE(alice.IsReady());
+        ASSERT_TRUE(bob.IsReady());
+        const auto session = alice.Current()->session_id;
+        EXPECT_EQ(bob.Current()->session_id, session);
+        EXPECT_NE(session, previous);
+        previous = session;
+        const auto alice_session = alice.SharedSession();
+        const auto bob_session = bob.SharedSession();
+        client::TextChat sender(*alice_session, session);
+        client::TextChat receiver(*bob_session, session);
+        sender.SendFile(path);
+        receiver.Send(QByteArray("reply\0text", 10));
+        unsigned received = 0;
+        unsigned delivered = 0;
+        std::optional<network::Message> old_publication;
+        for (unsigned step = 0; step < 10000 && (received != 2 || delivered != 2); ++step) {
+            for (const auto client_id : {first, second}) {
+                auto output = (client_id == first ? sender : receiver).TakeUpdates();
+                for (const auto& event : output.events) {
+                    if (event.state == client::TextState::Received) {
+                        ++received;
+                        if (client_id == second) {
+                            ASSERT_TRUE(event.file);
+                            EXPECT_EQ(event.file->name, "binary.dat");
+                            event.file->stream.seekg(0);
+                            const std::string actual{std::istreambuf_iterator<char>(event.file->stream), {}};
+                            EXPECT_EQ(actual, binary);
+                        } else {
+                            EXPECT_EQ(event.text, QByteArray("reply\0text", 10));
+                        }
+                    }
+                    if (event.state == client::TextState::Delivered) {
+                        ++delivered;
+                    }
+                }
+                for (const auto& message : output.messages) {
+                    if (client_id == first && message.type == network::MessageType::PublishChunk) {
+                        old_publication = message;
+                    }
+                    server.Handle(client_id, message);
+                }
+            }
+            server.Tick(now);
+            for (const auto& event : server.TakeEvents()) {
+                ASSERT_FALSE(event.disconnect);
+                (event.client == first ? sender : receiver).Handle(event.message);
+            }
+        }
+        ASSERT_EQ(received, 2);
+        ASSERT_EQ(delivered, 2);
+        for (unsigned i = 0; i < 20; ++i) {
+            server.Tick(now);
+        }
+        EXPECT_TRUE(broker.pending.empty());
+        for (const auto& [name, chunks] : broker.queues) {
+            EXPECT_TRUE(chunks.empty());
+        }
+        rooms.Handle(first, {network::RoomAction::LeaveBoth, room_id});
+        for (const auto& event : rooms.TakeEvents()) {
+            const auto state = network::DecodeRoomEvent(event.message.payload);
+            EXPECT_EQ(state.state, network::RoomState::Disconnected);
+            (void)(event.client == first ? alice : bob).Apply(state);
+        }
+        EXPECT_FALSE(alice.IsReady());
+        EXPECT_FALSE(bob.IsReady());
+        ASSERT_TRUE(old_publication);
+        EXPECT_NO_THROW(server.Handle(first, *old_publication));
+        for (unsigned i = 0; i < 20; ++i) {
+            server.Tick(now);
+        }
+        for (const auto& event : server.TakeEvents()) {
+            EXPECT_EQ(event.message.type, network::MessageType::SessionClosed);
+        }
+        EXPECT_TRUE(broker.queues.empty());
+    }
+    rooms.Handle(first, {network::RoomAction::Close, room_id});
+    const auto closed = rooms.TakeEvents();
+    ASSERT_EQ(closed.size(), 2);
+    for (const auto& event : closed) {
+        (void)(event.client == first ? alice : bob).Apply(network::DecodeRoomEvent(event.message.payload));
+    }
+    EXPECT_FALSE(alice.Current());
+    EXPECT_FALSE(bob.Current());
 }

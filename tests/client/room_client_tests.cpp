@@ -6,6 +6,7 @@ namespace {
         network::RoomEvent event{network::RoomState::Invited, network::RoomStatus::Success, {}, protocol::Role::Responder,
             42, "alice", {crypto::Algorithm::RC6, 16, crypto::modes::CipherMode::CBC, crypto::padding::PaddingMode::PKCS7}};
         event.id[0] = std::byte{1};
+        event.session_id = event.id;
 
         return event;
     }
@@ -81,4 +82,36 @@ TEST(RoomClient, ErrorEventsDoNotReplaceExistingInvitation) {
     incorrect_role.role = protocol::Role::Initiator;
     client.Reset();
     EXPECT_THROW((void)client.Apply(incorrect_role), std::logic_error);
+}
+
+TEST(RoomClient, RejoinUsesFreshExchangeAndRejectsOldSessionMessages) {
+    auto event = Invitation();
+    client::RoomClient client;
+    (void)client.Apply(event);
+    event.state = network::RoomState::Ready;
+    (void)client.Apply(event);
+    client::SecureChatSession sender(protocol::Role::Initiator, event.params, event.session_id);
+    auto request = sender.CreateRequest();
+    const network::SessionMessage old_request{event.session_id, QByteArray(reinterpret_cast<const char*>(request.data()), request.size())};
+    ASSERT_TRUE(client.Exchange(old_request));
+    ASSERT_TRUE(client.IsReady());
+    event.state = network::RoomState::Disconnected;
+    (void)client.Apply(event);
+    EXPECT_FALSE(client.IsReady());
+    EXPECT_THROW((void)client.Session(), std::logic_error);
+    EXPECT_THROW((void)client.Exchange(old_request), std::invalid_argument);
+    event.state = network::RoomState::Ready;
+    EXPECT_THROW((void)client.Apply(event), std::invalid_argument);
+    event.session_id[0] = std::byte{2};
+    (void)client.Apply(event);
+    EXPECT_THROW((void)client.Exchange(old_request), std::invalid_argument);
+    client::SecureChatSession new_sender(protocol::Role::Initiator, event.params, event.session_id);
+    request = new_sender.CreateRequest();
+    const auto response = client.Exchange({event.session_id, QByteArray(reinterpret_cast<const char*>(request.data()), request.size())});
+    ASSERT_TRUE(response);
+    const auto decoded = network::DecodeSessionMessage(response->type, response->payload);
+    EXPECT_EQ(decoded.session_id, event.session_id);
+    EXPECT_NE(client.Current()->id, decoded.session_id);
+    new_sender.AcceptResponse(std::as_bytes(std::span(decoded.data.constData(), static_cast<std::size_t>(decoded.data.size()))));
+    EXPECT_TRUE(client.IsReady());
 }

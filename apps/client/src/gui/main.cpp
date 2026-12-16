@@ -298,7 +298,7 @@ int main(int argc, char* argv[]) {
             try {
                 it->get();
             } catch (const std::exception& error) {
-                room_status->setText(QStringLiteral("History wasnt saved: %1").arg(QString::fromUtf8(error.what())));
+                room_status->setText(QStringLiteral("History: %1").arg(QString::fromUtf8(error.what())));
             }
             it = history_writes.erase(it);
         }
@@ -465,6 +465,18 @@ int main(int argc, char* argv[]) {
                 if (type == network::MessageType::RoomEvent) {
                     const auto event = network::DecodeRoomEvent(payload);
                     if (event.status != network::RoomStatus::Success) {
+                        if (event.id != protocol::SessionID{}) {
+                            const auto found = panes.find(event.id);
+                            if (found != panes.end()) {
+                                found->second->RequestFailed(event);
+                            }
+                            if (event.status == network::RoomStatus::NotFound) {
+                                remove_chat(event.id);
+                            }
+                            update();
+
+                            return;
+                        }
                         room_pending = false;
                         room_timer->stop();
                         room_status->setText(event.status == network::RoomStatus::Offline ? "Contact is offline" :
@@ -525,7 +537,12 @@ int main(int argc, char* argv[]) {
                     return;
                 }
                 if (type == network::MessageType::SessionClosed) {
-                    remove_chat(network::DecodeSessionClosed(payload));
+                    const auto id = network::DecodeSessionClosed(payload);
+                    for (const auto& [room_id, pane] : panes) {
+                        if (pane->MatchesSession(id)) {
+                            pane->SessionClosed();
+                        }
+                    }
                     update();
 
                     return;
@@ -538,9 +555,11 @@ int main(int argc, char* argv[]) {
                     }
                     protocol::SessionID id;
                     std::memcpy(id.data(), payload.constData(), id.size());
-                    const auto found = panes.find(id);
-                    if (found != panes.end()) {
-                        found->second->Handle({type, payload});
+                    for (const auto& [room_id, pane] : panes) {
+                        if (pane->MatchesSession(id)) {
+                            pane->Handle({type, payload});
+                            break;
+                        }
                     }
 
                     return;

@@ -20,7 +20,6 @@ namespace protocol {
     [[nodiscard]]
     SessionKeys DeriveSessionKeys(
         const crypto::DiffieHellman::BigInt& shared_secret,
-        const SessionID& session_id,
         const KeyExchangeMsg& request,
         const KeyExchangeMsg& response,
         Role role

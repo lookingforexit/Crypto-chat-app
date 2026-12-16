@@ -1,4 +1,5 @@
 #include <array>
+#include <algorithm>
 #include <deque>
 #include <limits>
 #include <map>
@@ -130,6 +131,10 @@ namespace server {
             }
 
             const auto clients = found->second.clients;
+            closed_.emplace_back(id, clients);
+            if (closed_.size() > 256) {
+                closed_.pop_front();
+            }
             std::vector<std::string> queues;
             for (std::size_t i = 0; i < found->second.queues.size(); ++i) {
                 if (i < found->second.declared ||
@@ -207,6 +212,27 @@ namespace server {
                 return;
             }
 
+            if (message.payload.size() >= 16) {
+                protocol::SessionID id;
+                std::copy_n(reinterpret_cast<const std::byte*>(message.payload.constData()), id.size(), id.begin());
+                const auto closed = std::ranges::find_if(closed_, [&](const auto& entry) {
+                    return entry.first == id && (entry.second[0] == client || entry.second[1] == client);
+                });
+                if (!sessions_.contains(id) && closed != closed_.end()) {
+                    if (message.type == network::MessageType::AckChunk) {
+                        (void)network::DecodeChunkAck(message.payload);
+                    } else if (message.type == network::MessageType::PublishChunk) {
+                        (void)network::DecodeChunkMessage(message.payload);
+                    } else if (message.type == network::MessageType::KeyExchange || message.type == network::MessageType::Control ||
+                               message.type == network::MessageType::TransferReceived) {
+                        (void)network::DecodeSessionMessage(message.type, message.payload);
+                    } else {
+                        throw std::invalid_argument("invalid client msg type");
+                    }
+
+                    return;
+                }
+            }
             if (message.type == network::MessageType::AckChunk) {
                 const auto id = router_.AcceptAck(client, message.payload);
                 Release(id, OperationType::Ack);
@@ -397,6 +423,7 @@ public:
         SessionRouter router_;
         std::map<ClientID, bool> clients_;
         std::map<protocol::SessionID, Session> sessions_;
+        std::deque<std::pair<protocol::SessionID, std::array<ClientID, 2>>> closed_;
         std::map<std::uint64_t, WaitingDelivery> waiting_;
         std::deque<Command> commands_;
         std::optional<Operation> operation_;

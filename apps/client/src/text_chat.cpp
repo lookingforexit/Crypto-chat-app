@@ -48,7 +48,9 @@ namespace client {
         return text.toByteArray();
     }
 
-    TextChat::TextChat(SecureChatSession& session, protocol::SessionID id) : session_(session), id_(id) {
+    TextChat::TextChat(SecureChatSession& session, protocol::SessionID id,
+                       std::function<void(bool, std::uint64_t, std::uint64_t)> progress)
+        : session_(session), id_(id), progress_(std::move(progress)) {
         if (session_.State() != protocol::ExchangeState::Ready || session_.IsClosed()) {
             throw std::logic_error("chat isnt ready");
         }
@@ -66,7 +68,11 @@ namespace client {
         const auto payload = EncodeText(text);
         std::istringstream input(std::string(payload.constData(), static_cast<std::size_t>(payload.size())));
         auto stream = std::make_shared<ChatFile>();
-        const auto offer = session_.PrepareTransfer(input, stream->stream, cancel);
+        const auto offer = session_.PrepareTransfer(input, stream->stream, cancel, [&](std::uint64_t done, std::uint64_t total) {
+                if (progress_) {
+                    progress_(true, done, total);
+                }
+            });
         const auto message = protocol::DecodeControlMessage(offer, id_);
         const auto& header = std::get<protocol::TransferOffer>(message.payload).message.header;
         outgoing_.emplace(Outgoing{header.transfer_id, std::move(stream), header.ciphertext_size, 0, {}, false, Deadline()});
@@ -80,14 +86,19 @@ namespace client {
             throw std::logic_error("message is already sending");
         }
         auto input = EncodeFile(path, cancel);
+        auto file = DecodeFile(input->stream, cancel);
+        input->stream.clear();
+        input->stream.seekg(0);
         auto stream = std::make_shared<ChatFile>();
-        const auto offer = session_.PrepareTransfer(input->stream, stream->stream, cancel);
+        const auto offer = session_.PrepareTransfer(input->stream, stream->stream, cancel, [&](std::uint64_t done, std::uint64_t total) {
+                if (progress_) {
+                    progress_(true, done, total);
+                }
+            });
         const auto message = protocol::DecodeControlMessage(offer, id_);
         const auto& header = std::get<protocol::TransferOffer>(message.payload).message.header;
         outgoing_.emplace(Outgoing{header.transfer_id, std::move(stream), header.ciphertext_size, 0, {}, false, Deadline()});
-        input->stream.clear();
-        input->stream.seekg(0);
-        auto file = DecodeFile(input->stream, nullptr);
+
         updates_.events.push_back({.id = header.transfer_id, .state = TextState::Sending, .outgoing = true, .total = header.ciphertext_size, .file = std::move(file)});
         Control(offer);
         Next();
@@ -156,7 +167,11 @@ namespace client {
         }
         ChatFile plaintext;
         try {
-            session_.DecryptTransfer(id, plaintext.stream, cancel);
+            session_.DecryptTransfer(id, plaintext.stream, cancel, [&](std::uint64_t done, std::uint64_t total) {
+                if (progress_) {
+                    progress_(false, done, total);
+                }
+            });
         } catch (const OperationCancelled&) {
             Cancel(id, TextState::Cancelled);
 
@@ -182,6 +197,7 @@ namespace client {
             const auto text = DecodeText(QByteArrayView(bytes.data(), static_cast<qsizetype>(bytes.size())));
             updates_.events.push_back({.id = id, .state = TextState::Received, .outgoing = false, .text = text, .done = received, .total = received});
         }
+        session_.FinishReceiving(id);
         Receipt(id);
         Remember(id, true);
         incoming_.erase(found);

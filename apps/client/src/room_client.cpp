@@ -4,7 +4,7 @@
 namespace client {
     network::Message RoomClient::Wrap(const std::vector<std::byte>& data) const {
         return {network::MessageType::KeyExchange, network::EncodeSessionMessage(network::MessageType::KeyExchange,
-            {room_->id, QByteArray(reinterpret_cast<const char*>(data.data()), static_cast<qsizetype>(data.size()))})};
+            {room_->session_id, QByteArray(reinterpret_cast<const char*>(data.data()), static_cast<qsizetype>(data.size()))})};
     }
 
     std::optional<network::Message> RoomClient::Apply(const network::RoomEvent& event) {
@@ -27,13 +27,26 @@ namespace client {
 
             return std::nullopt;
         }
-        if (!room_ || session_ || event.id != room_->id || event.role != room_->role ||
+        if (!room_ || event.id != room_->id || event.role != room_->role ||
             event.peer != room_->peer || event.login != room_->login ||
             event.params.algorithm != room_->params.algorithm || event.params.key_size != room_->params.key_size ||
             event.params.cipher_mode != room_->params.cipher_mode || event.params.padding_mode != room_->params.padding_mode) {
             throw std::invalid_argument("unexpected room params");
         }
-        auto session = std::make_shared<SecureChatSession>(event.role, event.params, event.id);
+        if (event.state == network::RoomState::Disconnected || event.state == network::RoomState::WaitingPeer) {
+            if (event.session_id != room_->session_id) {
+                throw std::invalid_argument("unexpected room session");
+            }
+            session_.reset();
+            room_ = event;
+
+            return std::nullopt;
+        }
+        if (session_ || (last_session_ && *last_session_ == event.session_id)) {
+            throw std::invalid_argument("unexpected room session");
+        }
+        auto session = std::make_shared<SecureChatSession>(event.role, event.params, event.session_id);
+        last_session_ = event.session_id;
         room_ = event;
         session_ = std::move(session);
         if (event.role == protocol::Role::Initiator) {
@@ -45,7 +58,7 @@ namespace client {
     }
 
     std::optional<network::Message> RoomClient::Exchange(const network::SessionMessage& message) {
-        if (!room_ || !session_ || message.session_id != room_->id) {
+        if (!room_ || !session_ || message.session_id != room_->session_id) {
             throw std::invalid_argument("unexpected room key exchange");
         }
         const auto bytes = std::as_bytes(std::span(message.data.constData(), static_cast<std::size_t>(message.data.size())));
@@ -67,6 +80,7 @@ namespace client {
     void RoomClient::Reset() {
         session_.reset();
         room_.reset();
+        last_session_.reset();
     }
 
     bool RoomClient::IsReady() const {

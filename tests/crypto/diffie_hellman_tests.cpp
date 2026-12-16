@@ -92,22 +92,20 @@ TEST(DiffieHellman, GeneratedPairsHaveValidPublicValuesAndSharedSecrets) {
 }
 TEST(DhKeyDerivation, RejectsInvalidArguments) {
     for (const BigInt& secret : std::vector<BigInt>{-1, 0, 1, Modulus(), Modulus() + 1})
-        EXPECT_THROW((void)DH::GetKey(secret, crypto::Algorithm::RC6, 32, {}), std::invalid_argument);
+        EXPECT_THROW((void)DH::GetKey(secret, crypto::Algorithm::RC6, 32), std::invalid_argument);
     for (auto size : {0u, 1u, 15u, 17u, 23u, 25u, 31u, 33u})
-        EXPECT_THROW((void)DH::GetKey(64, crypto::Algorithm::RC6, size, {}), std::invalid_argument);
+        EXPECT_THROW((void)DH::GetKey(64, crypto::Algorithm::RC6, size), std::invalid_argument);
     for (int algorithm : {-1, 2, 99})
-        EXPECT_THROW((void)DH::GetKey(64, static_cast<crypto::Algorithm>(algorithm), 32, {}), std::invalid_argument);
+        EXPECT_THROW((void)DH::GetKey(64, static_cast<crypto::Algorithm>(algorithm), 32), std::invalid_argument);
 }
-TEST(DhKeyDerivation, TruncatesDigestAndDependsOnSecretAndSalt) {
-    const Bytes salt(32, std::byte{3});
+TEST(DhKeyDerivation, TruncatesDigestAndDependsOnSecret) {
     std::vector<Bytes> keys;
     for (auto alg : {crypto::Algorithm::RC6, crypto::Algorithm::Camellia}) {
         for (auto size : {16u, 24u, 32u}) {
-            auto key = DH::GetKey(64, alg, size, salt);
+            auto key = DH::GetKey(64, alg, size);
             EXPECT_EQ(key.size(), size);
-            EXPECT_EQ(key, DH::GetKey(64, alg, size, salt));
-            EXPECT_NE(key, DH::GetKey(64, alg, size, {}));
-            EXPECT_NE(key, DH::GetKey(65, alg, size, salt));
+            EXPECT_EQ(key, DH::GetKey(64, alg, size));
+            EXPECT_NE(key, DH::GetKey(65, alg, size));
             for (const auto& previous : keys) {
                 const auto n = std::min(previous.size(), key.size());
                 EXPECT_TRUE(std::equal(previous.begin(), previous.begin() + static_cast<std::ptrdiff_t>(n), key.begin()));
@@ -131,9 +129,8 @@ TEST_P(DhCipherIntegration, ExchangeDeriveEncryptAndDecrypt) {
     const auto mode = static_cast<crypto::modes::CipherMode>(mode_id);
     const auto secret_a = DH::CalcSharedSecret(BigInt(dh_vectors::private_a), BigInt(dh_vectors::public_b));
     const auto secret_b = DH::CalcSharedSecret(BigInt(dh_vectors::private_b), BigInt(dh_vectors::public_a));
-    const Bytes salt(32, std::byte{7});
-    const auto key_a = DH::GetKey(secret_a, alg, key_size, salt);
-    const auto key_b = DH::GetKey(secret_b, alg, key_size, salt);
+    const auto key_a = DH::GetKey(secret_a, alg, key_size);
+    const auto key_b = DH::GetKey(secret_b, alg, key_size);
     ASSERT_EQ(key_a, key_b);
     auto make_cipher = [algorithm]() -> std::unique_ptr<crypto::cipher::SymmetricCipher> {
         if (algorithm == 0) return std::make_unique<crypto::cipher::RC6>();

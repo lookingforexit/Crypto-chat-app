@@ -38,8 +38,7 @@ namespace crypto {
         static std::vector<std::byte> GetKey(
             const BigInt& shared_secret,
             Algorithm algorithm,
-            std::size_t key_size,
-            std::span<const std::byte> salt
+            std::size_t key_size
         );
 
     private:

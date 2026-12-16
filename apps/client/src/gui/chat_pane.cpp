@@ -17,8 +17,12 @@ namespace client {
         layout->addWidget(status_);
         auto* actions = new QHBoxLayout;
         join_ = new QPushButton("Join", this);
-        close_ = new QPushButton("Close / Decline", this);
+        close_ = new QPushButton("Close room", this);
+        leave_ = new QPushButton("Disconnect", this);
+        leave_both_ = new QPushButton("Disconnect both", this);
         actions->addWidget(join_);
+        actions->addWidget(leave_);
+        actions->addWidget(leave_both_);
         actions->addWidget(close_);
         layout->addLayout(actions);
         history_ = new QTreeWidget(this);
@@ -40,6 +44,16 @@ namespace client {
         sending->addWidget(send_file_);
         sending->addWidget(cancel_);
         layout->addLayout(sending);
+        encrypted_ = new QProgressBar(this);
+        decrypted_ = new QProgressBar(this);
+        encrypted_->setObjectName("encryptionProgress");
+        decrypted_->setObjectName("decryptionProgress");
+        encrypted_->setFormat("Encrypting: %p%");
+        decrypted_->setFormat("Decrypting: %p%");
+        encrypted_->setValue(0);
+        decrypted_->setValue(0);
+        layout->addWidget(encrypted_);
+        layout->addWidget(decrypted_);
         sent_ = new QProgressBar(this);
         received_ = new QProgressBar(this);
         sent_->setFormat("Sending: %p%");
@@ -50,6 +64,8 @@ namespace client {
         layout->addWidget(received_);
         connect(join_, &QPushButton::clicked, this, [this] { Request(network::RoomAction::Join); });
         connect(close_, &QPushButton::clicked, this, [this] { Close(); });
+        connect(leave_, &QPushButton::clicked, this, [this] { Request(network::RoomAction::Leave); });
+        connect(leave_both_, &QPushButton::clicked, this, [this] { Request(network::RoomAction::LeaveBoth); });
         connect(send_text_, &QPushButton::clicked, this, [this] { Send(false); });
         connect(send_file_, &QPushButton::clicked, this, [this] { Send(true); });
         connect(cancel_, &QPushButton::clicked, this, [this] { if (worker_) { worker_->Cancel(); } });
@@ -85,10 +101,53 @@ namespace client {
     ChatPane::~ChatPane() { Stop(); }
 
     void ChatPane::Stop() {
+        Suspend();
         stopped_ = true;
         timer_.stop();
-        deadline_.stop();
+        Update();
+    }
+
+    bool ChatPane::MatchesSession(const protocol::SessionID& id) const {
+        return !stopped_ && room_.Current() && room_.Current()->state == network::RoomState::Ready && room_.Current()->session_id == id;
+    }
+
+    void ChatPane::Suspend() {
         worker_.reset();
+        deadline_.stop();
+        pending_ = false;
+        for (const auto& [id, item] : items_) {
+            const auto state = static_cast<TextState>(item->data(0, Qt::UserRole).toInt());
+            if (state == TextState::Sending || state == TextState::WaitingReceipt || state == TextState::Receiving) {
+                Display({.id = id, .state = TextState::Cancelled, .outgoing = state != TextState::Receiving});
+            }
+        }
+        if (sending_) {
+            sending_->setText(1, "Cancelled: disconnected");
+            sending_->setData(0, Qt::UserRole, static_cast<int>(TextState::Cancelled));
+            sending_ = nullptr;
+        }
+    }
+
+    void ChatPane::SessionClosed() {
+        Suspend();
+        if (room_.Current()) {
+            auto event = *room_.Current();
+            event.state = network::RoomState::WaitingPeer;
+            (void)room_.Apply(event);
+        }
+        status_->setText("Chat connection closed. Waiting for room state...");
+        Update();
+    }
+
+    void ChatPane::RequestFailed(const network::RoomEvent& event) {
+        if (!room_.Current() || event.id != room_.Current()->id) {
+            throw std::invalid_argument("room error mismatch");
+        }
+        pending_ = false;
+        deadline_.stop();
+        status_->setText(event.status == network::RoomStatus::NotContact ? "Accepted contact is required" :
+            event.status == network::RoomStatus::NotFound ? "Room wasnt found" :
+            event.status == network::RoomStatus::Busy ? "Room operation is busy. Try again" : "Unable to update room. Try again");
         Update();
     }
 
@@ -98,8 +157,11 @@ namespace client {
         send_text_->setEnabled(ready && !sending_);
         send_file_->setEnabled(ready && !sending_);
         cancel_->setEnabled(ready);
-        join_->setEnabled(!stopped_ && !pending_ && room_.Current() && room_.Current()->state == network::RoomState::Invited);
+        join_->setEnabled(!stopped_ && !pending_ && room_.Current() && (room_.Current()->state == network::RoomState::Invited || room_.Current()->state == network::RoomState::Disconnected));
         close_->setEnabled(!stopped_ && !pending_ && room_.Current().has_value());
+        leave_->setEnabled(!stopped_ && !pending_ && room_.Current() && room_.Current()->state != network::RoomState::Disconnected);
+        leave_both_->setEnabled(!stopped_ && !pending_ && room_.Current().has_value());
+        join_->setText(room_.Current() && room_.Current()->state == network::RoomState::Disconnected ? "Reconnect" : "Join");
     }
 
     void ChatPane::Request(network::RoomAction action) {
@@ -109,6 +171,9 @@ namespace client {
         }
         try {
             send_({network::MessageType::RoomRequest, network::EncodeRoomRequest({action, room_.Current()->id})});
+            if (action == network::RoomAction::Leave || action == network::RoomAction::LeaveBoth) {
+                SessionClosed();
+            }
             pending_ = true;
             deadline_.start(15000);
             status_->setText("Waiting for server...");
@@ -132,6 +197,14 @@ namespace client {
 
     void ChatPane::Apply(const network::RoomEvent& event) {
         pending_ = false;
+        if (event.state == network::RoomState::Disconnected || event.state == network::RoomState::WaitingPeer) {
+            Suspend();
+            (void)room_.Apply(event);
+            status_->setText(event.state == network::RoomState::Disconnected ? "Disconnected. Reconnect to join this room." : "Waiting for peer to reconnect...");
+            Update();
+
+            return;
+        }
         if (const auto output = room_.Apply(event)) {
             send_(*output);
         }
@@ -158,7 +231,7 @@ namespace client {
                 }
                 if (room_.IsReady()) {
                     deadline_.stop();
-                    worker_ = std::make_unique<TextWorker>(room_.SharedSession(), room_.Current()->id);
+                    worker_ = std::make_unique<TextWorker>(room_.SharedSession(), room_.Current()->session_id);
                     status_->setText("Secret chat is ready");
                 }
             } else if (worker_) {
@@ -212,6 +285,8 @@ namespace client {
                 Preview(sending_, path);
             }
             sent_->setValue(0);
+            encrypted_->setValue(0);
+            encrypted_->setFormat("Encrypting: %p%");
             Update();
         } catch (const std::exception& error) {
             status_->setText(QString::fromUtf8(error.what()));
@@ -223,12 +298,12 @@ namespace client {
         const bool terminal = event.state == TextState::Delivered || event.state == TextState::Failed || event.state == TextState::Cancelled;
         if ((initial || terminal) && event.id != protocol::TransferID{}) {
             try {
-                const auto& session = room_.Current()->id;
+                const auto& session = room_.Current()->session_id;
                 const auto state = event.state == TextState::Delivered ? "Delivered" : event.state == TextState::Received ? "Received" :
                     event.state == TextState::Failed ? "Failed" : event.state == TextState::Cancelled ? "Cancelled" : "Sending";
                 save_({QByteArray(reinterpret_cast<const char*>(session.data()), session.size()),
                     QByteArray(reinterpret_cast<const char*>(event.id.data()), event.id.size()), event.outgoing,
-                    QString::fromUtf8(event.text), event.file ? event.file->name : QString{}, state, {}, event.file});
+                    QString::fromUtf8(event.text), event.file ? event.file->name : QString{}, state, {}, event.file, initial});
             } catch (const std::exception& error) {
                 status_->setText(QString("History wasnt saved: %1").arg(QString::fromUtf8(error.what())));
             }
@@ -251,6 +326,13 @@ namespace client {
         if (event.id != protocol::TransferID{}) {
             items_[event.id] = item;
         }
+        if (event.state == TextState::Receiving && event.done == 0) {
+            decrypted_->setValue(0);
+            decrypted_->setFormat("Decrypting: %p%");
+        }
+        if (event.state == TextState::Cancelled || event.state == TextState::Failed) {
+            (event.outgoing ? encrypted_ : decrypted_)->setFormat(event.state == TextState::Cancelled ? "Cancelled: %p%" : "Failed: %p%");
+        }
         item->setData(0, Qt::UserRole, static_cast<int>(event.state));
         const auto progress = event.total == 0 ? 0 : static_cast<int>(100 * event.done / event.total);
         (event.outgoing ? sent_ : received_)->setValue(progress);
@@ -265,7 +347,9 @@ namespace client {
                 activity_();
                 break;
             case TextState::Cancelled: item->setText(1, "Cancelled"); break;
-            case TextState::Failed: item->setText(1, "Failed: timed out"); break;
+            case TextState::Failed:
+                item->setText(1, event.error.empty() ? QStringLiteral("Failed: timed out") : QStringLiteral("Failed: %1").arg(QString::fromUtf8(event.error.data(), static_cast<qsizetype>(event.error.size()))));
+                break;
         }
         if (event.file) {
             files_[item] = event.file;
@@ -301,6 +385,13 @@ namespace client {
             for (const auto& event : output.events) {
                 Display(event);
             }
+            const auto progress = [](QProgressBar* bar, const std::optional<CryptoProgress>& value) {
+                if (value) {
+                    bar->setValue(value->total == 0 ? 100 : static_cast<int>(100 * value->done / value->total));
+                }
+            };
+            progress(encrypted_, output.encryption);
+            progress(decrypted_, output.decryption);
             for (int index = 0; history_->topLevelItemCount() > 200 && index < history_->topLevelItemCount();) {
                 auto* item = history_->topLevelItem(index);
                 const auto state = static_cast<TextState>(item->data(0, Qt::UserRole).toInt());

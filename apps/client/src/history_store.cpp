@@ -1,8 +1,12 @@
 #include <QFile>
+#include <QStandardPaths>
+#include <QDir>
 #include <QSqlQuery>
 #include <QUuid>
 #include <QVariant>
 #include "client/history_store.hpp"
+#include "client/history_journal.hpp"
+#include "crypto/sha256.hpp"
 
 namespace client {
     namespace {
@@ -60,6 +64,60 @@ namespace client {
             query.bindValue(":session", entry.session);
             query.bindValue(":transfer", entry.transfer);
         }
+
+        QString JournalDirectory(const QSqlDatabase& database) {
+            const auto configured = qEnvironmentVariable("CHAT_HISTORY_JOURNAL");
+            if (!configured.isEmpty()) {
+
+                return configured;
+            }
+            const auto identity = (database.hostName() + '\n' + QString::number(database.port()) + '\n' +
+                database.databaseName() + '\n' + database.userName()).toUtf8();
+            crypto::Sha256Context hash;
+            hash.Update(std::as_bytes(std::span(identity.constData(), static_cast<std::size_t>(identity.size()))));
+            const auto digest = hash.Finalize();
+            const auto name = QByteArray(reinterpret_cast<const char*>(digest.data()), digest.size()).toHex();
+
+            return QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)).filePath("history-pending/" + QString::fromLatin1(name));
+        }
+
+        void Write(QSqlDatabase& database, const HistoryScope& scope, const HistoryEntry& entry) {
+            Connect(database);
+            QByteArray content;
+            if (entry.file) {
+                QFile file(entry.file->Path());
+                Check(file.open(QIODevice::ReadOnly));
+                Check(file.size() <= static_cast<qint64>(kMaxFileSize));
+                content = file.readAll();
+                if (content.isNull()) {
+                    content = QByteArray("", 0);
+                }
+                Check(content.size() == file.size());
+            }
+            QSqlQuery query(database);
+            if (!entry.has_content) {
+                Check(query.prepare("UPDATE client_history SET state=:state WHERE server=:server AND owner=:owner AND peer=:peer "
+                    "AND session=:session AND transfer=:transfer"));
+                Scope(query, scope);
+                Identity(query, entry);
+                query.bindValue(":state", entry.state);
+                Check(query.exec());
+
+                return;
+            }
+            Check(query.prepare("INSERT INTO client_history(server,owner,peer,session,transfer,outgoing,message,name,content,state) "
+                "VALUES(:server,:owner,:peer,:session,:transfer,:outgoing,:message,:name,:content,:state) "
+                "ON CONFLICT(server,owner,peer,session,transfer) DO UPDATE SET message=excluded.message,name=excluded.name,content=excluded.content, "
+                "state=CASE WHEN excluded.state='Sending' AND client_history.state<>'Sending' THEN client_history.state ELSE excluded.state END"));
+            Scope(query, scope);
+            Identity(query, entry);
+            query.bindValue(":outgoing", entry.outgoing);
+            query.bindValue(":message", entry.text.isNull() ? QByteArray("", 0) : entry.text.toUtf8());
+            query.bindValue(":name", entry.name.isNull() ? QStringLiteral("") : entry.name);
+            query.bindValue(":content", entry.file ? QVariant(content) : QVariant());
+            query.bindValue(":state", entry.state);
+            Check(query.exec());
+        }
     }
 
     HistoryStore::HistoryStore() : worker_([this] { Run(); }) {}
@@ -94,18 +152,40 @@ namespace client {
             database.setUserName(qEnvironmentVariable("CHAT_HISTORY_USER", "cryptochat"));
             database.setPassword(qEnvironmentVariable("CHAT_HISTORY_PASSWORD", "local-development-only"));
             database.setConnectOptions("connect_timeout=2");
+            auto retry = std::chrono::steady_clock::now();
+            std::size_t next = 0;
             for (;;) {
                 std::function<void(QSqlDatabase&)> job;
                 {
                     std::unique_lock lock(mutex_);
-                    ready_.wait(lock, [&] { return stopping_ || !jobs_.empty(); });
+                    ready_.wait_for(lock, std::chrono::milliseconds(100), [&] { return stopping_ || !jobs_.empty(); });
                     if (jobs_.empty() && stopping_) {
                         break;
                     }
-                    job = std::move(jobs_.front());
-                    jobs_.pop();
+                    if (!jobs_.empty()) {
+                        job = std::move(jobs_.front());
+                        jobs_.pop();
+                    }
                 }
-                job(database);
+                if (job) {
+                    job(database);
+                }
+                if (std::chrono::steady_clock::now() >= retry) {
+                    try {
+                        HistoryJournal journal(JournalDirectory(database));
+                        const auto files = journal.Pending();
+                        if (files.isEmpty()) {
+                            retry = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                        } else {
+                            const auto pending = journal.Read(files.at(static_cast<qsizetype>(next++ % static_cast<std::size_t>(files.size()))));
+                            Write(database, pending.scope, pending.entry);
+                            journal.Commit(pending);
+                        }
+                    } catch (...) {
+                        database.close();
+                        retry = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                    }
+                }
             }
             database.close();
         }
@@ -114,35 +194,20 @@ namespace client {
 
     std::future<void> HistoryStore::Save(HistoryScope scope, HistoryEntry entry) {
         ValidateScope(scope);
-        if (entry.session.size() != 16 || entry.transfer.size() != 16 || entry.text.toUtf8().size() > kMaxTextSize ||
+        if (entry.session.size() != 16 || entry.transfer.size() != 16 || entry.text.toUtf8().size() > kMaxTextSize || (!entry.has_content && entry.state == "Sending") ||
             (entry.state != "Sending" && entry.state != "Delivered" && entry.state != "Received" && entry.state != "Failed" && entry.state != "Cancelled")) {
             throw std::invalid_argument("invalid history message");
         }
         auto task = std::make_shared<std::packaged_task<void(QSqlDatabase&)>>([scope = std::move(scope), entry = std::move(entry)](QSqlDatabase& database) {
-            Connect(database);
-            QByteArray content;
-            if (entry.file) {
-                QFile file(entry.file->Path());
-                Check(file.open(QIODevice::ReadOnly));
-                Check(file.size() <= static_cast<qint64>(kMaxFileSize));
-                content = file.readAll();
-                if (content.isNull()) {
-                    content = QByteArray("", 0);
-                }
-                Check(content.size() == file.size());
+            HistoryJournal journal(JournalDirectory(database));
+            const auto pending = journal.Put(scope, entry);
+            try {
+                Write(database, pending.scope, pending.entry);
+                journal.Commit(pending);
+            } catch (...) {
+                database.close();
+                throw std::runtime_error("history saved locally; database retry pending");
             }
-            QSqlQuery query(database);
-            Check(query.prepare("INSERT INTO client_history(server,owner,peer,session,transfer,outgoing,message,name,content,state) "
-                "VALUES(:server,:owner,:peer,:session,:transfer,:outgoing,:message,:name,:content,:state) "
-                "ON CONFLICT(server,owner,peer,session,transfer) DO UPDATE SET state=excluded.state"));
-            Scope(query, scope);
-            Identity(query, entry);
-            query.bindValue(":outgoing", entry.outgoing);
-            query.bindValue(":message", entry.text.isNull() ? QByteArray("", 0) : entry.text.toUtf8());
-            query.bindValue(":name", entry.name.isNull() ? QStringLiteral("") : entry.name);
-            query.bindValue(":content", entry.file ? QVariant(content) : QVariant());
-            query.bindValue(":state", entry.state);
-            Check(query.exec());
         });
         auto result = task->get_future();
         Submit([task](QSqlDatabase& database) { (*task)(database); });

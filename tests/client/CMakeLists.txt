@@ -11,7 +11,7 @@ target_link_libraries(client_tests PRIVATE CryptoChat::Client GTest::gtest_main 
 gtest_discover_tests(client_tests DISCOVERY_TIMEOUT 30 PROPERTIES TIMEOUT 60)
 
 if(BUILD_APPS)
-    target_sources(client_tests PRIVATE history_store_tests.cpp image_preview_tests.cpp auth_client_tests.cpp room_client_tests.cpp text_chat_tests.cpp)
+    target_sources(client_tests PRIVATE history_journal_tests.cpp history_store_tests.cpp image_preview_tests.cpp auth_client_tests.cpp room_client_tests.cpp text_chat_tests.cpp)
 endif()
 
 if(BUILD_APPS)

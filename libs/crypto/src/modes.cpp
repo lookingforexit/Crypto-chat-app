@@ -324,17 +324,27 @@ namespace crypto::modes {
             }
 
             void EncryptStream(const cipher::SymmetricCipher& cipher, std::istream& input,
-                std::ostream& output, padding::PaddingMode padding_mode) const override {
+                std::ostream& output, padding::PaddingMode padding_mode,
+                const std::function<void(std::uint64_t)>& progress) const override {
+                std::uint64_t processed = 0;
+                if (progress) {
+                    progress(0);
+                }
                 BlockProcessor processor(cipher, mode_, iv_, false);
                 const auto block_size = cipher.BlockSize();
                 const auto chunk_size = std::max<std::size_t>(1, 65536 / block_size) * block_size;
                 for (;;) {
                     auto data = ReadChunk(input, chunk_size);
+                    const auto input_size = data.size();
                     const bool last = data.size() < chunk_size;
                     if (last) {
                         data = padding::AddPadding(data, block_size, padding_mode);
                     }
                     WriteChunk(output, processor.Transform(data));
+                    processed += input_size;
+                    if (progress) {
+                        progress(processed);
+                    }
                     if (last) {
                         break;
                     }
@@ -346,7 +356,12 @@ namespace crypto::modes {
             }
 
             void DecryptStream(const cipher::SymmetricCipher& cipher, std::istream& input,
-                std::ostream& output, padding::PaddingMode padding_mode) const override {
+                std::ostream& output, padding::PaddingMode padding_mode,
+                const std::function<void(std::uint64_t)>& progress) const override {
+                std::uint64_t processed = 0;
+                if (progress) {
+                    progress(0);
+                }
                 BlockProcessor processor(cipher, mode_, iv_, true);
                 const auto block_size = cipher.BlockSize();
                 const auto chunk_size = std::max<std::size_t>(1, 65536 / block_size) * block_size;
@@ -383,6 +398,10 @@ namespace crypto::modes {
                             plain = padding::RemovePadding(plain, block_size, padding_mode);
                         }
                         WriteChunk(output, plain);
+                    }
+                    processed += data.size();
+                    if (progress) {
+                        progress(processed);
                     }
                     if (last) {
                         break;

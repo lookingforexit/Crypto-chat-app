@@ -174,8 +174,7 @@ namespace crypto {
     std::vector<std::byte> DiffieHellman::GetKey(
         const BigInt &shared_secret,
         Algorithm algorithm,
-        std::size_t key_size,
-        std::span<const std::byte> salt
+        std::size_t key_size
     ) {
         if (shared_secret < 2 || shared_secret >= Mod()) {
             throw std::invalid_argument("invalid shared_secret");
@@ -187,8 +186,7 @@ namespace crypto {
         if (algorithm != Algorithm::RC6 && algorithm != Algorithm::Camellia) {
             throw std::invalid_argument("invalid algorithm");
         }
-        auto bytes = Encode(shared_secret);
-        bytes.insert(bytes.end(), salt.begin(), salt.end());
+        const auto bytes = Encode(shared_secret);
         const auto digest = Sha256(bytes);
 
         return {digest.begin(), digest.begin() + key_size};

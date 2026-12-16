@@ -192,7 +192,7 @@ TEST(NetworkSession, RejectsInvalidSessionTypesAndRoles) {
     }
 
     for (const auto type : {network::MessageType::KeyExchange}) {
-        QByteArray data(type == network::MessageType::KeyExchange ? 293 : 49, '\0');
+        QByteArray data(type == network::MessageType::KeyExchange ? 261 : 49, '\0');
         data[0] = 2;
         EXPECT_THROW((void)network::EncodeSessionMessage(type, {Session(), data}), std::invalid_argument);
         EXPECT_THROW((void)network::DecodeSessionMessage(type, Array(Session()) + data), std::invalid_argument);
@@ -205,7 +205,7 @@ TEST(NetworkSession, NewTypesSurviveEveryFrameSplit) {
     const std::array<std::byte, 32> key{};
     const std::vector<network::Message> messages{
         {network::MessageType::KeyExchange, network::EncodeSessionMessage(
-            network::MessageType::KeyExchange, {id, QByteArray(293, '\0')})},
+            network::MessageType::KeyExchange, {id, QByteArray(261, '\0')})},
         {network::MessageType::Control, network::EncodeSessionMessage(network::MessageType::Control,
             {id, Array(protocol::EncodeControlMessage({id, 0, protocol::TransferCancel{chunk.transfer_id}}))})},
         {network::MessageType::PublishChunk, network::EncodeChunkMessage({id, chunk})},

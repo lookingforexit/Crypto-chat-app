@@ -23,9 +23,13 @@ namespace client {
         void Handle(const network::Message& message);
         void Close();
         void Stop();
+        void SessionClosed();
+        void RequestFailed(const network::RoomEvent& event);
+        bool MatchesSession(const protocol::SessionID& id) const;
 
     private:
         void Update();
+        void Suspend();
         void Poll();
         void Send(bool file);
         void Request(network::RoomAction action);
@@ -44,9 +48,13 @@ namespace client {
         QLabel* status_;
         QPushButton* join_;
         QPushButton* close_;
+        QPushButton* leave_;
+        QPushButton* leave_both_;
         QPushButton* send_text_;
         QPushButton* send_file_;
         QPushButton* cancel_;
+        QProgressBar* encrypted_;
+        QProgressBar* decrypted_;
         QProgressBar* sent_;
         QProgressBar* received_;
         bool pending_{};

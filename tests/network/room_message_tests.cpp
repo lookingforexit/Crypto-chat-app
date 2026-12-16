@@ -11,7 +11,7 @@ namespace {
 TEST(NetworkRooms, RequestsHaveExactFormatAndRejectEveryTruncation) {
     network::RoomRequest create{network::RoomAction::Create, {}, 42, Params()};
     EXPECT_EQ(network::EncodeRoomRequest(create), QByteArray::fromHex("00000000000000002a00100102"));
-    for (const auto request : {create, network::RoomRequest{network::RoomAction::Join}, network::RoomRequest{network::RoomAction::Close}}) {
+    for (const auto request : {create, network::RoomRequest{network::RoomAction::Join}, network::RoomRequest{network::RoomAction::Close}, network::RoomRequest{network::RoomAction::Leave}, network::RoomRequest{network::RoomAction::LeaveBoth}}) {
         const auto data = network::EncodeRoomRequest(request);
         EXPECT_EQ(network::EncodeRoomRequest(network::DecodeRoomRequest(data)), data);
         for (qsizetype size = 0; size < data.size(); ++size) {
@@ -41,7 +41,7 @@ TEST(NetworkRooms, ValidatesPeerAndAllCipherParameters) {
 TEST(NetworkRooms, EventsRoundTripStatesRolesAndParameters) {
     for (const auto algorithm : {crypto::Algorithm::RC6, crypto::Algorithm::Camellia}) {
         for (const auto size : {16u, 24u, 32u}) {
-            for (unsigned state = 0; state < 4; ++state) {
+            for (unsigned state = 0; state < 6; ++state) {
                 for (const auto role : {protocol::Role::Initiator, protocol::Role::Responder}) {
                     auto params = Params();
                     params.algorithm = algorithm;
@@ -64,7 +64,7 @@ TEST(NetworkRooms, ErrorRepliesContainNoParticipantData) {
     for (unsigned status = 1; status <= 5; ++status) {
         network::RoomEvent event{network::RoomState::Waiting, static_cast<network::RoomStatus>(status)};
         const auto data = network::EncodeRoomEvent(event);
-        EXPECT_EQ(data.size(), 2);
+        EXPECT_EQ(data.size(), 18);
         EXPECT_EQ(network::EncodeRoomEvent(network::DecodeRoomEvent(data)), data);
         event.peer = 42;
         EXPECT_THROW((void)network::EncodeRoomEvent(event), std::invalid_argument);
@@ -88,5 +88,20 @@ TEST(NetworkRooms, InvalidEventFieldsAndFrameSplits) {
         messages.append(decoder.Feed(QByteArrayView(frame).sliced(split)));
         ASSERT_EQ(messages.size(), 1);
         EXPECT_EQ(messages[0].payload, data);
+    }
+}
+
+TEST(NetworkRooms, ScopedErrorsPreserveRoomAndRejectTruncations) {
+    for (unsigned status = 1; status <= 5; ++status) {
+        network::RoomEvent event{network::RoomState::Waiting, static_cast<network::RoomStatus>(status)};
+        event.id[0] = std::byte{42};
+        const auto data = network::EncodeRoomEvent(event);
+        const auto restored = network::DecodeRoomEvent(data);
+        EXPECT_EQ(restored.id, event.id);
+        EXPECT_EQ(restored.status, event.status);
+        for (qsizetype size = 0; size < data.size(); ++size) {
+            EXPECT_THROW((void)network::DecodeRoomEvent(QByteArrayView(data).first(size)), std::invalid_argument);
+        }
+        EXPECT_THROW((void)network::DecodeRoomEvent(data + 'x'), std::invalid_argument);
     }
 }

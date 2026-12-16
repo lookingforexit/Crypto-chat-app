@@ -289,6 +289,7 @@ TEST_F(RoomServerTest, FullExchangeUsesSameCipherKeyForEveryAlgorithmAndKeySize)
             }
             std::ostringstream plaintext;
             responder.Session().DecryptTransfer(transfer, plaintext);
+            responder.Session().FinishReceiving(transfer);
             EXPECT_EQ(plaintext.str(), "secret chat payload");
             rooms.Handle(alice, {network::RoomAction::Close, id});
             for (const auto& event : rooms.TakeEvents()) {
@@ -401,4 +402,109 @@ TEST_F(RoomServerTest, LimitsRoomsPerClientIncludingInvitations) {
     rooms.RemoveClient(alice);
     Pump();
     EXPECT_EQ(rooms.TakeEvents().size(), 8);
+}
+
+TEST_F(RoomServerTest, LeaveKeepsRoomAndRejoinCreatesFreshSession) {
+    const auto initial = Create();
+    const auto id = Event(initial[0]).id;
+    rooms.Handle(bob, {network::RoomAction::Join, id});
+    Pump();
+    (void)rooms.TakeEvents();
+    ASSERT_TRUE(sessions.IsReady(id));
+    rooms.Handle(bob, {network::RoomAction::Leave, id});
+    const auto detached = rooms.TakeEvents();
+    ASSERT_EQ(detached.size(), 2);
+    EXPECT_EQ(Event(detached[0]).state, network::RoomState::WaitingPeer);
+    EXPECT_EQ(Event(detached[1]).state, network::RoomState::Disconnected);
+    Pump();
+    EXPECT_FALSE(sessions.IsReady(id));
+    EXPECT_EQ(broker.deleted, 2);
+    rooms.Tick(std::chrono::steady_clock::now() + std::chrono::hours(1));
+    EXPECT_TRUE(rooms.TakeEvents().empty());
+    rooms.Handle(bob, {network::RoomAction::Join, id});
+    Pump();
+    auto events = rooms.TakeEvents();
+    protocol::SessionID next{};
+    unsigned ready = 0;
+    for (const auto& message : events) {
+        const auto event = Event(message);
+        EXPECT_EQ(event.id, id);
+        if (event.state == network::RoomState::Ready) {
+            next = event.session_id;
+            ++ready;
+        }
+    }
+    ASSERT_EQ(ready, 2);
+    EXPECT_NE(next, id);
+    EXPECT_TRUE(sessions.IsReady(next));
+    EXPECT_FALSE(sessions.IsReady(id));
+    EXPECT_EQ(contacts.calls, 3);
+    rooms.Handle(alice, {network::RoomAction::Close, id});
+    Pump();
+    EXPECT_FALSE(sessions.IsReady(next));
+    EXPECT_EQ(broker.deleted, 4);
+}
+
+TEST_F(RoomServerTest, LeaveBothRequiresBothParticipantsToRejoin) {
+    const auto initial = Create();
+    const auto id = Event(initial[0]).id;
+    rooms.Handle(bob, {network::RoomAction::Join, id});
+    Pump();
+    (void)rooms.TakeEvents();
+    rooms.Handle(alice, {network::RoomAction::LeaveBoth, id});
+    auto events = rooms.TakeEvents();
+    ASSERT_EQ(events.size(), 2);
+    for (const auto& event : events) {
+        EXPECT_EQ(Event(event).state, network::RoomState::Disconnected);
+    }
+    rooms.Handle(alice, {network::RoomAction::Join, id});
+    Pump();
+    events = rooms.TakeEvents();
+    ASSERT_EQ(events.size(), 2);
+    EXPECT_EQ(Event(events[0]).state, network::RoomState::WaitingPeer);
+    EXPECT_EQ(Event(events[1]).state, network::RoomState::Disconnected);
+    EXPECT_FALSE(sessions.IsReady(id));
+    EXPECT_EQ(broker.declared, 2);
+    rooms.Handle(bob, {network::RoomAction::Join, id});
+    Pump();
+    events = rooms.TakeEvents();
+    EXPECT_EQ(std::count_if(events.begin(), events.end(), [&](const auto& event) {
+        return Event(event).state == network::RoomState::Ready;
+    }), 2);
+    EXPECT_EQ(broker.declared, 4);
+}
+
+TEST_F(RoomServerTest, RejoinChecksContactsAgainAndStrangersCannotDisconnect) {
+    const auto initial = Create();
+    const auto id = Event(initial[0]).id;
+    rooms.Handle(eve, {network::RoomAction::LeaveBoth, id});
+    ASSERT_EQ(Event(rooms.TakeEvents().at(0)).status, network::RoomStatus::NotFound);
+    rooms.Handle(bob, {network::RoomAction::Join, id});
+    Pump();
+    (void)rooms.TakeEvents();
+    rooms.Handle(bob, {network::RoomAction::Leave, id});
+    (void)rooms.TakeEvents();
+    contacts.accepted = false;
+    rooms.Handle(bob, {network::RoomAction::Join, id});
+    Pump();
+    const auto events = rooms.TakeEvents();
+    EXPECT_EQ(std::count_if(events.begin(), events.end(), [&](const auto& event) {
+        return Event(event).state == network::RoomState::Closed;
+    }), 2);
+    EXPECT_EQ(broker.declared, 2);
+    EXPECT_FALSE(sessions.IsReady(id));
+}
+
+TEST_F(RoomServerTest, LeaveDuringQueueCreationSuppressesReady) {
+    const auto initial = Create();
+    const auto id = Event(initial[0]).id;
+    rooms.Handle(bob, {network::RoomAction::Join, id});
+    rooms.Tick();
+    rooms.Handle(bob, {network::RoomAction::Leave, id});
+    Pump();
+    const auto events = rooms.TakeEvents();
+    ASSERT_EQ(events.size(), 2);
+    EXPECT_EQ(Event(events[0]).state, network::RoomState::WaitingPeer);
+    EXPECT_EQ(Event(events[1]).state, network::RoomState::Disconnected);
+    EXPECT_FALSE(sessions.IsReady(id));
 }

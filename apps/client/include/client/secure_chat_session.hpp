@@ -4,12 +4,15 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <functional>
 
 #include "client/file_transfer.hpp"
 #include "protocol/control_message.hpp"
 #include "protocol/key_exchange_session.hpp"
 
 namespace client {
+    using TransferProgress = std::function<void(std::uint64_t, std::uint64_t)>;
+
     class SecureChatSession final {
     public:
         SecureChatSession(
@@ -39,7 +42,8 @@ namespace client {
         std::vector<std::byte> PrepareTransfer(
             std::istream& input,
             std::iostream& ciphertext,
-            const std::atomic_bool* cancel = nullptr
+            const std::atomic_bool* cancel = nullptr,
+            const TransferProgress& progress = {}
         );
         [[nodiscard]]
         std::optional<protocol::TransferChunk> NextChunk(
@@ -47,6 +51,7 @@ namespace client {
             const std::atomic_bool* cancel = nullptr
         );
         void FinishSending(const protocol::TransferID& id);
+        void FinishReceiving(const protocol::TransferID& id);
         [[nodiscard]]
         std::vector<std::byte> CancelTransfer(const protocol::TransferID& id);
 
@@ -68,7 +73,8 @@ namespace client {
         void DecryptTransfer(
             const protocol::TransferID& id,
             std::ostream& output,
-            const std::atomic_bool* cancel = nullptr
+            const std::atomic_bool* cancel = nullptr,
+            const TransferProgress& progress = {}
         );
 
     private:
@@ -76,6 +82,7 @@ namespace client {
             protocol::SecureMessage message;
             std::iostream* ciphertext{};
             std::unique_ptr<CiphertextReceiver> receiver;
+            bool decrypted{};
         };
 
         void RequireOpen() const;

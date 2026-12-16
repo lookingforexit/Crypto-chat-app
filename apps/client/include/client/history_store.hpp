@@ -26,6 +26,7 @@ namespace client {
         QString state;
         QString time;
         std::shared_ptr<ChatFile> file;
+        bool has_content = true;
     };
 
     class HistoryStore final {

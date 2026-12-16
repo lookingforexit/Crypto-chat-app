@@ -82,7 +82,7 @@ namespace client {
         protocol::SessionID session_id,
         std::uint64_t max_ciphertext_size
     )
-        : params_(params), session_id_(session_id), exchange_(role, params, session_id),
+        : params_(params), session_id_(session_id), exchange_(role, params),
           max_ciphertext_size_(max_ciphertext_size) {
         if (max_ciphertext_size_ < 16 || max_ciphertext_size_ > (std::uint64_t{1} << 32)) {
             throw std::invalid_argument("invalid transfer size limit");
@@ -179,7 +179,8 @@ namespace client {
     std::vector<std::byte> SecureChatSession::PrepareTransfer(
         std::istream& input,
         std::iostream& ciphertext,
-        const std::atomic_bool* cancel
+        const std::atomic_bool* cancel,
+        const TransferProgress& progress
     ) {
         RequireReady();
         CheckCancel(cancel);
@@ -225,7 +226,15 @@ namespace client {
         TransferBuffer buffer(input, cancel);
         std::istream source(&buffer);
         source.exceptions(std::ios::badbit);
-        mode->EncryptStream(*cipher, source, ciphertext, params_.padding_mode);
+        if (progress && input_size != 0) {
+            progress(0, input_size);
+        }
+        mode->EncryptStream(*cipher, source, ciphertext, params_.padding_mode, [&](std::uint64_t done) {
+            CheckCancel(cancel);
+            if (progress && done < input_size) {
+                progress(done, input_size);
+            }
+        });
         ciphertext.flush();
 
         if (!ciphertext) {
@@ -239,6 +248,10 @@ namespace client {
             throw std::length_error("transfer is too big");
         }
 
+        if (progress) {
+            progress(input_size, input_size);
+        }
+        CheckCancel(cancel);
         protocol::TransferOffer offer{reader->Message()};
         outgoing_.emplace(header.transfer_id, std::move(reader));
 
@@ -562,7 +575,8 @@ namespace client {
     void SecureChatSession::DecryptTransfer(
         const protocol::TransferID& id,
         std::ostream& output,
-        const std::atomic_bool* cancel
+        const std::atomic_bool* cancel,
+        const TransferProgress& progress
     ) {
         RequireReady();
         const auto found = incoming_.find(id);
@@ -571,7 +585,10 @@ namespace client {
             throw std::invalid_argument("incoming transfer wasnt started");
         }
 
-        auto&[message, ciphertext, receiver] = found->second;
+        auto&[message, ciphertext, receiver, decrypted] = found->second;
+        if (decrypted) {
+            throw std::invalid_argument("transfer is already decrypted");
+        }
 
         if (output.rdbuf() == ciphertext->rdbuf()) {
             throw std::invalid_argument("invalid plaintext output");
@@ -591,7 +608,16 @@ namespace client {
         TransferBuffer buffer(*ciphertext, cancel);
         std::istream source(&buffer);
         source.exceptions(std::ios::badbit);
-        mode->DecryptStream(*cipher, source, output, params_.padding_mode);
+        const auto total = message.header.ciphertext_size;
+        if (progress && total != 0) {
+            progress(0, total);
+        }
+        mode->DecryptStream(*cipher, source, output, params_.padding_mode, [&](std::uint64_t done) {
+            CheckCancel(cancel);
+            if (progress && done < total) {
+                progress(done, total);
+            }
+        });
         output.flush();
 
         if (!output) {
@@ -599,6 +625,19 @@ namespace client {
         }
 
         CheckCancel(cancel);
+        if (progress) {
+            progress(total, total);
+        }
+        CheckCancel(cancel);
+        decrypted = true;
+    }
+
+    void SecureChatSession::FinishReceiving(const protocol::TransferID& id) {
+        RequireReady();
+        const auto found = incoming_.find(id);
+        if (found == incoming_.end() || !found->second.decrypted) {
+            throw std::logic_error("transfer isnt decrypted");
+        }
         incoming_.erase(found);
     }
 }

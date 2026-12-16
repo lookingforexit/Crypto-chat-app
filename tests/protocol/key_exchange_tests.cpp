@@ -21,8 +21,6 @@ KeyExchangeMsg Message() {
     msg.session_params = {crypto::Algorithm::RC6, 32,
         crypto::modes::CipherMode::CBC, crypto::padding::PaddingMode::PKCS7};
     msg.public_key = 258;
-    for (std::size_t i = 0; i < msg.salt.size(); ++i)
-        msg.salt[i] = static_cast<std::byte>(i);
     return msg;
 }
 void ExpectSame(const KeyExchangeMsg& a, const KeyExchangeMsg& b) {
@@ -32,15 +30,13 @@ void ExpectSame(const KeyExchangeMsg& a, const KeyExchangeMsg& b) {
     EXPECT_EQ(a.session_params.cipher_mode, b.session_params.cipher_mode);
     EXPECT_EQ(a.session_params.padding_mode, b.session_params.padding_mode);
     EXPECT_EQ(a.public_key, b.public_key);
-    EXPECT_EQ(a.salt, b.salt);
 }
 // Independent byte construction: never use the encoder to build decoder fixtures.
 Bytes Wire() {
-    Bytes data(293);
+    Bytes data(261);
     data[0] = std::byte{0}; data[1] = std::byte{0}; data[2] = std::byte{32};
     data[3] = std::byte{1}; data[4] = std::byte{2};
     data[259] = std::byte{1}; data[260] = std::byte{2};
-    for (std::size_t i = 0; i < 32; ++i) data[261 + i] = static_cast<std::byte>(i);
     return data;
 }
 TEST(ProtocolWire, EncoderMatchesExactLayout) {
@@ -88,9 +84,9 @@ TEST_P(ProtocolTruncation, RejectsEveryTruncatedPrefix) {
     const auto wire = Wire();
     EXPECT_THROW((void)protocol::DecodeKeyExchange(std::span(wire).first(GetParam())), std::invalid_argument);
 }
-INSTANTIATE_TEST_SUITE_P(Lengths, ProtocolTruncation, testing::Range(std::size_t{0}, std::size_t{293}));
+INSTANTIATE_TEST_SUITE_P(Lengths, ProtocolTruncation, testing::Range(std::size_t{0}, std::size_t{261}));
 TEST(ProtocolWire, RejectsTrailingBytesAndConcatenatedMessages) {
-    for (auto size : {294u, 295u, 512u, 586u, 1024u}) {
+    for (auto size : {262u, 263u, 293u, 512u, 522u, 1024u}) {
         auto wire = Wire(); wire.resize(size);
         EXPECT_THROW((void)protocol::DecodeKeyExchange(wire), std::invalid_argument);
     }
@@ -106,16 +102,6 @@ TEST_P(ProtocolPublicKeyPosition, PreservesEveryBigEndianBytePosition) {
     EXPECT_EQ(protocol::DecodeKeyExchange(wire).public_key, value);
 }
 INSTANTIATE_TEST_SUITE_P(Positions, ProtocolPublicKeyPosition, testing::Range(0u,256u));
-class ProtocolSaltPosition : public testing::TestWithParam<unsigned> {};
-TEST_P(ProtocolSaltPosition, PreservesEverySaltBitIncludingHighBit) {
-    auto msg = Message(); msg.salt.fill(std::byte{0});
-    const auto index = GetParam(); msg.salt[index/8] = static_cast<std::byte>(1u << (index%8));
-    auto expected = Wire(); std::fill(expected.begin()+261, expected.end(), std::byte{0});
-    expected[261+index/8] = msg.salt[index/8];
-    EXPECT_EQ(protocol::EncodeKeyExchange(msg), expected);
-    ExpectSame(protocol::DecodeKeyExchange(expected), msg);
-}
-INSTANTIATE_TEST_SUITE_P(Bits, ProtocolSaltPosition, testing::Range(0u,256u));
 class ProtocolInvalidEnum : public testing::TestWithParam<int> {};
 TEST_P(ProtocolInvalidEnum, RejectsWithoutByteTruncation) {
     const auto value = GetParam();
@@ -161,13 +147,13 @@ TEST(ProtocolValidation, NumericDecodingDoesNotReplaceDhPeerValidation) {
 TEST(ProtocolOwnership, UnalignedInputUnchangedAndDecodedDataOwned) {
     auto storage = Wire(); storage.insert(storage.begin(), std::byte{0xff}); storage.push_back(std::byte{0xff});
     const auto before = storage;
-    const auto decoded = protocol::DecodeKeyExchange(std::span(storage).subspan(1,293));
+    const auto decoded = protocol::DecodeKeyExchange(std::span(storage).subspan(1,261));
     EXPECT_EQ(storage, before);
     storage.assign(storage.size(), std::byte{0});
     ExpectSame(decoded, Message());
     auto msg = Message(); const auto original = msg;
     auto bytes = protocol::EncodeKeyExchange(msg); ExpectSame(msg, original);
-    msg.public_key = 7; msg.salt.fill(std::byte{0});
+    msg.public_key = 7;
     EXPECT_EQ(bytes, Wire());
 }
 TEST(ProtocolConcurrency, IndependentCalls) {
@@ -188,17 +174,15 @@ TEST_P(ProtocolDhExchange, GeneratedPeersDeriveSameKeyAfterSerialization) {
     auto request = Message(); request.public_key = alice.public_key;
     request.session_params.algorithm = static_cast<crypto::Algorithm>(alg);
     request.session_params.key_size = size;
-    const auto salt = crypto::GenerateRandomBytes(32); std::copy(salt.begin(),salt.end(),request.salt.begin());
     const auto received_request = protocol::DecodeKeyExchange(protocol::EncodeKeyExchange(request));
     auto response = received_request; response.type = KeyExchangeType::Response; response.public_key = bob.public_key;
     const auto received_response = protocol::DecodeKeyExchange(protocol::EncodeKeyExchange(response));
     EXPECT_EQ(received_response.type, KeyExchangeType::Response);
-    EXPECT_EQ(received_response.salt, request.salt);
     const auto sa = DH::CalcSharedSecret(alice.private_key,received_response.public_key);
     const auto sb = DH::CalcSharedSecret(bob.private_key,received_request.public_key);
     EXPECT_EQ(sa,sb);
-    EXPECT_EQ(DH::GetKey(sa,request.session_params.algorithm,size,request.salt),
-              DH::GetKey(sb,received_request.session_params.algorithm,size,received_request.salt));
+    EXPECT_EQ(DH::GetKey(sa,request.session_params.algorithm,size),
+              DH::GetKey(sb,received_request.session_params.algorithm,size));
 }
 INSTANTIATE_TEST_SUITE_P(AlgorithmsAndSizes, ProtocolDhExchange,
     testing::Combine(testing::Values(0,1),testing::Values(16u,24u,32u)));

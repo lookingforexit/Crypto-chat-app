@@ -13,7 +13,10 @@ namespace client {
     }
 
     TextWorker::TextWorker(std::shared_ptr<SecureChatSession> session, protocol::SessionID id)
-        : session_(std::move(session)), chat_(RequireSession(session_), id), worker_([this] { Run(); }) {}
+        : session_(std::move(session)), chat_(RequireSession(session_), id, [this](bool encrypt, std::uint64_t done, std::uint64_t total) {
+            std::lock_guard lock(mutex_);
+            (encrypt ? updates_.encryption : updates_.decryption) = CryptoProgress{done, total};
+        }), worker_([this] { Run(); }) {}
 
     TextWorker::~TextWorker() {
         {
@@ -82,6 +85,7 @@ namespace client {
             }
             std::string error;
             bool cancelled_send = false;
+            std::string send_error;
             try {
                 if (command) {
                     if (const auto* text = std::get_if<QByteArray>(&*command)) {
@@ -89,12 +93,22 @@ namespace client {
                             chat_.Send(*text, &cancel_);
                         } catch (const OperationCancelled&) {
                             cancelled_send = true;
+                        } catch (const std::exception& exception) {
+                            if (chat_.Sending()) {
+                                throw;
+                            }
+                            send_error = exception.what();
                         }
                     } else if (const auto* path = std::get_if<QString>(&*command)) {
                         try {
                             chat_.SendFile(*path, &cancel_);
                         } catch (const OperationCancelled&) {
                             cancelled_send = true;
+                        } catch (const std::exception& exception) {
+                            if (chat_.Sending()) {
+                                throw;
+                            }
+                            send_error = exception.what();
                         }
                     } else {
                         chat_.Handle(std::get<network::Message>(*command), &cancel_);
@@ -108,6 +122,9 @@ namespace client {
                 error = exception.what();
             }
             auto output = chat_.TakeUpdates();
+            if (!send_error.empty()) {
+                output.events.push_back({.id = {}, .state = TextState::Failed, .outgoing = true, .error = std::move(send_error)});
+            }
             if (cancelled_send) {
                 output.events.push_back({.id = {}, .state = TextState::Cancelled, .outgoing = true});
             }

@@ -207,6 +207,21 @@ TEST(TextChat, RejectsWrongSessionAndUnsolicitedReceipts) {
 TEST(TextWorker, ProcessesMessageOffThreadAndStopsDuringCancellation) {
     Pair pair;
     client::TextWorker worker(pair.alice, pair.id);
+    QTemporaryDir directory;
+    worker.SendFile(directory.filePath("missing.bin"));
+    bool failed = false;
+    for (int i = 0; i < 500 && !failed; ++i) {
+        const auto output = worker.TakeUpdates();
+        ASSERT_TRUE(output.error.empty()) << output.error;
+        for (const auto& event : output.events) {
+            if (event.state == client::TextState::Failed) {
+                failed = true;
+                EXPECT_FALSE(event.error.empty());
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    ASSERT_TRUE(failed);
     worker.Send("worker message");
     bool delivered = false;
     for (int i = 0; i < 500 && !delivered; ++i) {

@@ -20,6 +20,9 @@ namespace server {
     private:
         struct Room {
             protocol::SessionID id{};
+            protocol::SessionID session_id{};
+            std::array<bool, 2> attached{true, false};
+            bool paused{};
             protocol::SessionParams params{};
             std::array<ClientID, 2> clients{};
             std::array<User, 2> users{};
@@ -37,9 +40,10 @@ namespace server {
 
         bool Busy(ClientID client) const;
         bool Exists(ClientID first, ClientID second) const;
-        void Error(ClientID client, network::RoomStatus status);
+        void Error(ClientID client, network::RoomStatus status, const protocol::SessionID& id = {});
         void Notify(const Room& room, std::size_t participant, network::RoomState state);
         void Close(const protocol::SessionID& id);
+        void Leave(Room& room, ClientID client, bool both);
 
         SessionServer& sessions_;
         ContactStore& contacts_;

@@ -26,6 +26,7 @@ namespace client {
     private:
         network::Message Wrap(const std::vector<std::byte>& data) const;
         std::optional<network::RoomEvent> room_;
+        std::optional<protocol::SessionID> last_session_;
         std::shared_ptr<SecureChatSession> session_;
     };
 }

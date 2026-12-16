@@ -41,7 +41,7 @@ namespace network {
     }
 
     QByteArray EncodeRoomRequest(const RoomRequest& request) {
-        if (request.action > RoomAction::Close) {
+        if (request.action > RoomAction::LeaveBoth) {
             throw std::invalid_argument("invalid room action");
         }
         QByteArray data(1, static_cast<char>(request.action));
@@ -84,16 +84,18 @@ namespace network {
     }
 
     QByteArray EncodeRoomEvent(const RoomEvent& event) {
-        if (event.state > RoomState::Closed || event.status > RoomStatus::ServerError) {
+        if (event.state > RoomState::WaitingPeer || event.status > RoomStatus::ServerError) {
             throw std::invalid_argument("invalid room event");
         }
         QByteArray data;
         data.append(static_cast<char>(event.state));
         data.append(static_cast<char>(event.status));
         if (event.status != RoomStatus::Success) {
-            if (event.id != protocol::SessionID{} || event.peer != 0 || !event.login.empty() || event.state != RoomState::Waiting) {
+            if (event.session_id != protocol::SessionID{} || event.peer != 0 || !event.login.empty() || event.state != RoomState::Waiting) {
                 throw std::invalid_argument("unexpected room error data");
             }
+
+            AppendID(data, event.id);
 
             return data;
         }
@@ -107,6 +109,7 @@ namespace network {
         data.append(static_cast<char>(event.login.size()));
         data.append(event.login.data(), static_cast<qsizetype>(event.login.size()));
         AppendParams(data, event.params);
+        AppendID(data, event.session_id);
 
         return data;
     }
@@ -118,11 +121,12 @@ namespace network {
         RoomEvent event{static_cast<RoomState>(static_cast<unsigned char>(data[0])),
             static_cast<RoomStatus>(static_cast<unsigned char>(data[1]))};
         if (event.status != RoomStatus::Success) {
-            if (data.size() != 2) {
+            if (data.size() != 18) {
                 throw std::invalid_argument("invalid room error size");
             }
+            event.id = ReadID(data.sliced(2, 16));
         } else {
-            if (data.size() < 35 || data.size() > 64 || data.size() != 32 + static_cast<unsigned char>(data[27])) {
+            if (data.size() < 51 || data.size() > 80 || data.size() != 48 + static_cast<unsigned char>(data[27])) {
                 throw std::invalid_argument("invalid room event size");
             }
             event.id = ReadID(data.sliced(2, 16));
@@ -130,7 +134,8 @@ namespace network {
             event.peer = qFromBigEndian<qint64>(data.data() + 19);
             const auto size = static_cast<unsigned char>(data[27]);
             event.login.assign(data.data() + 28, size);
-            event.params = ReadParams(data.last(4));
+            event.params = ReadParams(data.sliced(data.size() - 20, 4));
+            event.session_id = ReadID(data.last(16));
         }
         (void)EncodeRoomEvent(event);
 

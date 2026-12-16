@@ -3,14 +3,11 @@
 namespace protocol {
     KeyExchangeSession::KeyExchangeSession(
         Role role,
-        SessionParams
-        params,
-        SessionID session_id
+        SessionParams params
     )
     :
     role_(role),
-    params_(params),
-    session_id_(session_id) {
+    params_(params) {
         if (role_ != Role::Initiator && role_ != Role::Responder) {
             throw std::invalid_argument("invalid role");
         }
@@ -43,13 +40,9 @@ namespace protocol {
         request.session_params = params_;
         request.public_key = key_pair_.public_key;
 
-        const auto salt = crypto::GenerateRandomBytes(request.salt.size());
-        std::ranges::copy(salt, request.salt.begin());
-
         auto encoded = EncodeKeyExchange(request);
 
         request_ = encoded;
-        salt_ = request.salt;
         state_ = ExchangeState::WaitingResponse;
 
         return encoded;
@@ -71,14 +64,12 @@ namespace protocol {
         response.type = KeyExchangeType::Response;
         response.session_params = params_;
         response.public_key = key_pair_.public_key;
-        response.salt = request.salt;
 
         auto encoded = EncodeKeyExchange(response);
 
-        auto keys = DeriveSessionKeys(secret, session_id_, request, response, role_);
+        auto keys = DeriveSessionKeys(secret, request, response, role_);
 
         keys_ = std::move(keys);
-        salt_ = request.salt;
         state_ = ExchangeState::Ready;
 
         return encoded;
@@ -94,15 +85,11 @@ namespace protocol {
 
         ValidateParams(response.session_params);
 
-        if (response.salt != salt_) {
-            throw std::invalid_argument("session salt mismatch");
-        }
-
         const auto secret = crypto::DiffieHellman::CalcSharedSecret(key_pair_.private_key, response.public_key);
 
         const auto request = DecodeKeyExchange(request_);
 
-        auto keys = DeriveSessionKeys(secret, session_id_, request, response, role_);
+        auto keys = DeriveSessionKeys(secret, request, response, role_);
 
         keys_ = std::move(keys);
         state_ = ExchangeState::Ready;

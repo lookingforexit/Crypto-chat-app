@@ -13,7 +13,7 @@ namespace protocol {
 
     class KeyExchangeSession final {
     public:
-        KeyExchangeSession(Role role, SessionParams params, SessionID session_id);
+        KeyExchangeSession(Role role, SessionParams params);
         ~KeyExchangeSession() noexcept = default;
 
         KeyExchangeSession(const KeyExchangeSession& other) = delete;
@@ -41,13 +41,11 @@ namespace protocol {
     private:
         Role role_;
         SessionParams params_;
-        SessionID session_id_;
 
         ExchangeState state_{ExchangeState::Created};
 
         crypto::DiffieHellman::KeyPair key_pair_;
 
-        std::array<std::byte, 32> salt_{};
         std::vector<std::byte> request_;
 
         SessionKeys keys_;

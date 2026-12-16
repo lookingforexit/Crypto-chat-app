@@ -23,7 +23,6 @@ namespace protocol {
         KeyExchangeType type;
         SessionParams session_params;
         crypto::DiffieHellman::BigInt public_key;
-        std::array<std::byte, 32> salt;
     } KeyExchangeMsg;
 
     void ValidateSessionParameters(const SessionParams& params);

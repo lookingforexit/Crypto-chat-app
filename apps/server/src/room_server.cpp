@@ -41,15 +41,15 @@ namespace server {
         });
     }
 
-    void RoomServer::Error(ClientID client, network::RoomStatus status) {
+    void RoomServer::Error(ClientID client, network::RoomStatus status, const protocol::SessionID& id) {
         events_.push_back({client, {network::MessageType::RoomEvent,
-            network::EncodeRoomEvent({network::RoomState::Waiting, status})}, false});
+            network::EncodeRoomEvent({network::RoomState::Waiting, status, id})}, false});
     }
 
     void RoomServer::Notify(const Room& room, std::size_t participant, network::RoomState state) {
         const auto& peer = room.users[1 - participant];
         network::RoomEvent event{state, network::RoomStatus::Success, room.id,
-            participant == 0 ? protocol::Role::Initiator : protocol::Role::Responder, peer.id, peer.login, room.params};
+            participant == 0 ? protocol::Role::Initiator : protocol::Role::Responder, peer.id, peer.login, room.params, room.session_id};
         events_.push_back({room.clients[participant], {network::MessageType::RoomEvent, network::EncodeRoomEvent(event)}, false});
     }
 
@@ -61,7 +61,7 @@ namespace server {
         }
         const auto& room = found->second;
         if (room.opened) {
-            sessions_.CloseSession(id);
+            sessions_.CloseSession(room.session_id);
         }
         std::erase_if(events_, [&](const ServerEvent& event) {
             const auto decoded = network::DecodeRoomEvent(event.message.payload);
@@ -74,6 +74,29 @@ namespace server {
             }
         }
         rooms_.erase(found);
+    }
+
+    void RoomServer::Leave(Room& room, ClientID client, bool both) {
+        if (room.opened) {
+            sessions_.CloseSession(room.session_id);
+        }
+        room.opened = false;
+        room.ready = false;
+        room.paused = true;
+        room.permission = {};
+        if (both) {
+            room.attached = {false, false};
+        } else {
+            room.attached[room.clients[0] == client ? 0 : 1] = false;
+        }
+        std::erase_if(events_, [&](const ServerEvent& event) {
+            const auto decoded = network::DecodeRoomEvent(event.message.payload);
+
+            return decoded.status == network::RoomStatus::Success && decoded.id == room.id;
+        });
+        for (std::size_t i = 0; i < 2; ++i) {
+            Notify(room, i, room.attached[i] ? network::RoomState::WaitingPeer : network::RoomState::Disconnected);
+        }
     }
 
     void RoomServer::RemoveClient(ClientID client) {
@@ -141,7 +164,7 @@ namespace server {
         }
         const auto found = rooms_.find(request.id);
         if (found == rooms_.end() || (found->second.clients[0] != client && found->second.clients[1] != client)) {
-            Error(client, network::RoomStatus::NotFound);
+            Error(client, network::RoomStatus::NotFound, request.id);
 
             return;
         }
@@ -151,10 +174,26 @@ namespace server {
 
             return;
         }
-        if (room.clients[1] != client || room.opened || room.permission.valid()) {
-            Error(client, network::RoomStatus::Busy);
+        if (request.action == network::RoomAction::Leave || request.action == network::RoomAction::LeaveBoth) {
+            Leave(room, client, request.action == network::RoomAction::LeaveBoth);
 
             return;
+        }
+        const auto participant = room.clients[0] == client ? 0u : 1u;
+        if (room.attached[participant] || room.opened || room.permission.valid()) {
+            Error(client, network::RoomStatus::Busy, request.id);
+
+            return;
+        }
+        room.attached[participant] = true;
+        if (room.paused) {
+            for (std::size_t i = 0; i < 2; ++i) {
+                Notify(room, i, room.attached[i] ? network::RoomState::WaitingPeer : network::RoomState::Disconnected);
+            }
+            if (!room.attached[0] || !room.attached[1]) {
+
+                return;
+            }
         }
         try {
             room.permission = contacts_.IsContact(room.users[0].id, room.users[1].id);
@@ -164,7 +203,7 @@ namespace server {
             room.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         } catch (const std::exception&) {
             Close(request.id);
-            Error(client, network::RoomStatus::ServerError);
+            Error(client, network::RoomStatus::ServerError, request.id);
         }
     }
 
@@ -187,6 +226,7 @@ namespace server {
                         const auto bytes = crypto::GenerateRandomBytes(room.id.size());
                         std::ranges::copy(bytes, room.id.begin());
                     } while (rooms_.contains(room.id));
+                    room.session_id = room.id;
                     room.clients = {client, pending.peer};
                     room.users = {users_.at(client), users_.at(pending.peer)};
                     room.params = pending.params;
@@ -206,9 +246,12 @@ namespace server {
             const auto id = it->first;
             ++it;
             if (room.ready) {
-                if (!sessions_.IsReady(id)) {
+                if (!sessions_.IsReady(room.session_id)) {
                     Close(id);
                 }
+                continue;
+            }
+            if (room.paused && !room.permission.valid() && !room.opened) {
                 continue;
             }
             if (now >= room.deadline) {
@@ -220,13 +263,23 @@ namespace server {
                     if (!room.permission.get()) {
                         const auto client = room.clients[1];
                         Close(id);
-                        Error(client, network::RoomStatus::NotContact);
+                        Error(client, network::RoomStatus::NotContact, id);
                         continue;
                     }
-                    sessions_.OpenSession(id, room.clients[0], room.clients[1]);
+                    if (room.paused) {
+                        protocol::SessionID next;
+                        do {
+                            const auto bytes = crypto::GenerateRandomBytes(next.size());
+                            std::ranges::copy(bytes, next.begin());
+                        } while (next == room.session_id || rooms_.contains(next) ||
+                            std::ranges::any_of(rooms_, [&](const auto& entry) { return entry.second.session_id == next; }));
+                        room.session_id = next;
+                    }
+                    sessions_.OpenSession(room.session_id, room.clients[0], room.clients[1]);
+                    room.paused = false;
                     room.opened = true;
                 }
-                if (room.opened && sessions_.IsReady(id)) {
+                if (room.opened && sessions_.IsReady(room.session_id)) {
                     room.ready = true;
                     Notify(room, 1, network::RoomState::Ready);
                     Notify(room, 0, network::RoomState::Ready);
@@ -234,7 +287,7 @@ namespace server {
             } catch (const std::exception&) {
                 const auto client = room.clients[1];
                 Close(id);
-                Error(client, network::RoomStatus::ServerError);
+                Error(client, network::RoomStatus::ServerError, id);
             }
         }
     }

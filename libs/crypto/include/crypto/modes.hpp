@@ -6,6 +6,8 @@
 #include <cstddef>
 #include <memory>
 #include <iosfwd>
+#include <functional>
+#include <cstdint>
 #include "crypto/cipher.hpp"
 #include "crypto/padding.hpp"
 
@@ -40,13 +42,15 @@ namespace crypto::modes {
         virtual void EncryptStream(
             const cipher::SymmetricCipher& cipher,
             std::istream& input, std::ostream& output,
-            padding::PaddingMode padding_mode
+            padding::PaddingMode padding_mode,
+            const std::function<void(std::uint64_t)>& progress = {}
         ) const = 0;
 
         virtual void DecryptStream(
             const cipher::SymmetricCipher& cipher,
             std::istream& input, std::ostream& output,
-            padding::PaddingMode padding_mode
+            padding::PaddingMode padding_mode,
+            const std::function<void(std::uint64_t)>& progress = {}
         ) const = 0;
     };
 

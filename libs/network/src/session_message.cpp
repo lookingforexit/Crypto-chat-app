@@ -52,7 +52,7 @@ namespace network {
                     ValidateSize(data, 16, 16);
                     return;
                 case MessageType::KeyExchange:
-                    ValidateSize(data, 5 + 256 + 32, 5 + 256 + 32);
+                    ValidateSize(data, 5 + 256, 5 + 256);
                     if (static_cast<quint8>(data[0]) > 1) {
                         throw std::invalid_argument("invalid key exchange type");
                     }
@@ -93,7 +93,7 @@ namespace network {
     }
 
     SessionMessage DecodeSessionMessage(MessageType type, QByteArrayView data) {
-        ValidateSize(data, kSessionSize, kSessionSize + 5 + 256 + 32);
+        ValidateSize(data, kSessionSize, kSessionSize + 5 + 256);
         SessionMessage message{.session_id = ReadSession(data), .data = data.sliced(kSessionSize).toByteArray()};
         ValidateSessionMessage(type, message);
         return message;

@@ -4,9 +4,8 @@ namespace protocol {
     namespace {
         inline constexpr std::size_t kHeaderSize = 5*  sizeof(std::byte);
         inline constexpr std::size_t kPublicKeySize = 256;
-        inline constexpr std::size_t kSaltSize = 32;
 
-        inline constexpr std::size_t kMsgSize = kHeaderSize + kPublicKeySize + kSaltSize;
+        inline constexpr std::size_t kMsgSize = kHeaderSize + kPublicKeySize;
 
         void ValidateMsgType(KeyExchangeType type) {
             switch (type) {
@@ -67,7 +66,6 @@ namespace protocol {
         result.push_back(static_cast<std::byte>(msg.session_params.padding_mode));
 
         result.insert(result.end(), public_key.begin(), public_key.end());
-        result.insert(result.end(), msg.salt.begin(), msg.salt.end());
 
         return result;
     }
@@ -90,9 +88,6 @@ namespace protocol {
 
         const auto public_key_bytes = data.subspan(kHeaderSize, kPublicKeySize);
         msg.public_key = crypto::DiffieHellman::Decode(public_key_bytes);
-
-        const auto salt_bytes = data.subspan(kHeaderSize + kPublicKeySize, kSaltSize);
-        std::ranges::copy(salt_bytes, msg.salt.begin());
 
         return msg;
     }
