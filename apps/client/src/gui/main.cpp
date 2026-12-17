@@ -17,6 +17,8 @@
 #include <QFileInfo>
 #include <QDialog>
 #include <QTabWidget>
+#include <QSplitter>
+#include <QScrollArea>
 #include "client/gui/chat_pane.hpp"
 #include "client/history_store.hpp"
 #include "client/auth_client.hpp"
@@ -40,8 +42,20 @@ int main(int argc, char* argv[]) {
     }
     QWidget window;
     window.setWindowTitle(QStringLiteral("CryptoChat"));
-    window.resize(620, 820);
+    window.resize(980, 700);
+    window.setMinimumSize(780, 520);
     auto* layout = new QVBoxLayout(&window);
+    auto* splitter = new QSplitter(Qt::Horizontal, &window);
+    auto* sidebar = new QTabWidget(splitter);
+    auto* connection_panel = new QWidget(sidebar);
+    auto* connection_layout = new QVBoxLayout(connection_panel);
+    sidebar->addTab(connection_panel, QStringLiteral("Connection"));
+    auto* contacts_page = new QWidget;
+    auto* contacts_page_layout = new QVBoxLayout(contacts_page);
+    auto* contacts_scroll = new QScrollArea(sidebar);
+    contacts_scroll->setWidgetResizable(true);
+    contacts_scroll->setWidget(contacts_page);
+    sidebar->addTab(contacts_scroll, QStringLiteral("Contacts"));
     auto* form = new QFormLayout;
     auto* host = new QLineEdit(QStringLiteral("127.0.0.1"), &window);
     auto* port = new QSpinBox(&window);
@@ -65,10 +79,11 @@ int main(int argc, char* argv[]) {
     actions->addWidget(login_button);
     auto* status = new QLabel(QStringLiteral("Disconnected"), &window);
     status->setWordWrap(true);
-    layout->addLayout(form);
-    layout->addWidget(button);
-    layout->addLayout(credentials);
-    layout->addLayout(actions);
+    connection_layout->addLayout(form);
+    connection_layout->addWidget(button);
+    connection_layout->addLayout(credentials);
+    connection_layout->addLayout(actions);
+    connection_layout->addStretch();
     auto* contacts_panel = new QWidget(&window);
     auto* contacts_layout = new QVBoxLayout(contacts_panel);
     contacts_layout->setContentsMargins(0, 0, 0, 0);
@@ -92,11 +107,14 @@ int main(int argc, char* argv[]) {
     contact_actions->addWidget(accept_contact);
     contact_actions->addWidget(reject_contact);
     contact_actions->addWidget(remove_contact);
-    contact_actions->addWidget(refresh_contacts);
-    contact_actions->addWidget(next_contacts);
+    auto* contact_pages = new QHBoxLayout;
+    contact_pages->addWidget(refresh_contacts);
+    contact_pages->addWidget(next_contacts);
     contacts_layout->addLayout(add_row);
-    contacts_layout->addWidget(contacts);
+    contacts->setMinimumHeight(130);
+    contacts_layout->addWidget(contacts, 1);
     contacts_layout->addLayout(contact_actions);
+    contacts_layout->addLayout(contact_pages);
     auto* room_panel = new QWidget(&window);
     auto* room_layout = new QVBoxLayout(room_panel);
     room_layout->setContentsMargins(0, 0, 0, 0);
@@ -124,16 +142,29 @@ int main(int argc, char* argv[]) {
     room_layout->addLayout(settings);
     room_layout->addLayout(room_actions);
     room_layout->addWidget(room_status);
-    layout->addWidget(contacts_panel);
+    contacts_page_layout->addWidget(contacts_panel, 1);
     auto* show_history = new QPushButton(QStringLiteral("History"), contacts_panel);
     contacts_panel->layout()->addWidget(show_history);
     auto* chats = new QTabWidget(&window);
     chats->setTabsClosable(true);
     chats->setMovable(true);
-    layout->addWidget(room_panel);
-    layout->addWidget(chats);
+    contacts_page_layout->addWidget(room_panel);
+    auto* chat_panel = new QWidget(splitter);
+    auto* chat_layout = new QVBoxLayout(chat_panel);
+    chat_layout->setContentsMargins(0, 0, 0, 0);
+    auto* chat_hint = new QLabel(QStringLiteral("Select a contact and create a secret chat"), chat_panel);
+    chat_hint->setAlignment(Qt::AlignCenter);
+    chat_hint->setWordWrap(true);
+    chat_layout->addWidget(chat_hint, 1);
+    chat_layout->addWidget(chats, 1);
+    splitter->addWidget(sidebar);
+    splitter->addWidget(chat_panel);
+    splitter->setChildrenCollapsible(false);
+    splitter->setStretchFactor(0, 0);
+    splitter->setStretchFactor(1, 1);
+    splitter->setSizes({320, 640});
+    layout->addWidget(splitter, 1);
     layout->addWidget(status);
-    layout->addStretch();
     auto* socket = new QSslSocket;
     socket->setSslConfiguration(tls);
     auto* connection = new network::FramedSocket(socket, &window);
@@ -198,6 +229,13 @@ int main(int argc, char* argv[]) {
         register_button->setEnabled(ready);
         login_button->setEnabled(ready);
         const bool authenticated = auth.State() == client::AuthState::Authenticated;
+        sidebar->setTabEnabled(1, authenticated);
+        if (!authenticated) {
+            sidebar->setCurrentIndex(0);
+        }
+        window.setWindowTitle(authenticated
+            ? QStringLiteral("CryptoChat — %1").arg(QString::fromUtf8(auth.CurrentUser()->login.data(), static_cast<qsizetype>(auth.CurrentUser()->login.size())))
+            : QStringLiteral("CryptoChat"));
         contacts_panel->setVisible(authenticated);
         if (!authenticated) {
             archive->hide();
@@ -215,6 +253,7 @@ int main(int argc, char* argv[]) {
         next_contacts->setEnabled(more_contacts);
         room_panel->setVisible(authenticated);
         chats->setVisible(authenticated && !panes.empty());
+        chat_hint->setVisible(!authenticated || panes.empty());
         create_room->setEnabled(authenticated && accepted && panes.size() < 8 && !room_pending && !contact_pending);
         for (auto* combo : {algorithm, key_size, mode, padding}) {
             combo->setEnabled(!room_pending);
@@ -655,6 +694,7 @@ int main(int argc, char* argv[]) {
                 }
                 update();
                 if (auth.State() == client::AuthState::Authenticated) {
+                    sidebar->setCurrentIndex(1);
                     contact_request(network::ContactAction::List);
                 }
             } catch (const std::exception&) {

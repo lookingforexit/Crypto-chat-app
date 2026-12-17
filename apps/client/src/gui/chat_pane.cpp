@@ -4,6 +4,7 @@
 #include <QPointer>
 #include <QHBoxLayout>
 #include <QVBoxLayout>
+#include <QGridLayout>
 #include "client/gui/chat_pane.hpp"
 #include "client/image_preview.hpp"
 
@@ -31,10 +32,10 @@ namespace client {
         history_->setRootIsDecorated(false);
         history_->setWordWrap(true);
         history_->setIconSize(QSize(320, 240));
-        layout->addWidget(history_);
+        layout->addWidget(history_, 1);
         composer_ = new QPlainTextEdit(this);
         composer_->setPlaceholderText("Message (up to 64 KiB UTF-8)");
-        composer_->setMaximumHeight(90);
+        composer_->setFixedHeight(70);
         layout->addWidget(composer_);
         auto* sending = new QHBoxLayout;
         send_text_ = new QPushButton("Send", this);
@@ -52,16 +53,19 @@ namespace client {
         decrypted_->setFormat("Decrypting: %p%");
         encrypted_->setValue(0);
         decrypted_->setValue(0);
-        layout->addWidget(encrypted_);
-        layout->addWidget(decrypted_);
+
         sent_ = new QProgressBar(this);
         received_ = new QProgressBar(this);
         sent_->setFormat("Sending: %p%");
         received_->setFormat("Receiving: %p%");
         sent_->setValue(0);
         received_->setValue(0);
-        layout->addWidget(sent_);
-        layout->addWidget(received_);
+        auto* progress = new QGridLayout;
+        progress->addWidget(encrypted_, 0, 0);
+        progress->addWidget(decrypted_, 0, 1);
+        progress->addWidget(sent_, 1, 0);
+        progress->addWidget(received_, 1, 1);
+        layout->addLayout(progress);
         connect(join_, &QPushButton::clicked, this, [this] { Request(network::RoomAction::Join); });
         connect(close_, &QPushButton::clicked, this, [this] { Close(); });
         connect(leave_, &QPushButton::clicked, this, [this] { Request(network::RoomAction::Leave); });
