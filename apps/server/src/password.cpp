@@ -1,18 +1,24 @@
+#include <QCryptographicHash>
 #include <algorithm>
 #include <span>
 #include <stdexcept>
 #include "crypto/diffie_hellman.hpp"
-#include "crypto/sha256.hpp"
 #include "server/password.hpp"
 
 namespace server {
     namespace {
         std::array<std::byte, 32> PasswordDigest(std::string_view password, std::span<const std::byte> salt) {
-            crypto::Sha256Context context;
-            context.Update(salt);
-            context.Update(std::as_bytes(std::span(password.data(), password.size())));
+            QCryptographicHash hash(QCryptographicHash::Sha256);
+            hash.addData(QByteArrayView(reinterpret_cast<const char*>(salt.data()), static_cast<qsizetype>(salt.size())));
+            hash.addData(QByteArrayView(password.data(), static_cast<qsizetype>(password.size())));
+            const auto digest = hash.result();
+            if (digest.size() != 32) {
+                throw std::runtime_error("unable to calculate password hash");
+            }
+            std::array<std::byte, 32> result;
+            std::ranges::copy(std::as_bytes(std::span(digest.constData(), static_cast<std::size_t>(digest.size()))), result.begin());
 
-            return context.Finalize();
+            return result;
         }
     }
 

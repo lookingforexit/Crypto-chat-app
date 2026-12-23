@@ -1,5 +1,5 @@
 #include <gtest/gtest.h>
-#include "crypto/sha256.hpp"
+#include <QByteArray>
 #include "protocol/session_keys.hpp"
 
 TEST(SessionKeys, SharedSecretHashProducesSameKeyForBothRoles) {
@@ -13,9 +13,10 @@ TEST(SessionKeys, SharedSecretHashProducesSameKeyForBothRoles) {
             response.type = protocol::KeyExchangeType::Response;
             const auto first = protocol::DeriveSessionKeys(64, request, response, protocol::Role::Initiator);
             const auto second = protocol::DeriveSessionKeys(64, request, response, protocol::Role::Responder);
-            const auto digest = crypto::Sha256(crypto::DiffieHellman::Encode(64));
+            const auto digest = QByteArray::fromHex("8f8ee882aea48923520fef492f30185d14f22126d6af696bb7bab0e2ec86a725");
+            const auto bytes = std::as_bytes(std::span(digest.constData(), static_cast<std::size_t>(digest.size())));
             EXPECT_EQ(first.encryption, second.encryption);
-            EXPECT_EQ(first.encryption, (std::vector<std::byte>(digest.begin(), digest.begin() + size)));
+            EXPECT_EQ(first.encryption, (std::vector<std::byte>(bytes.begin(), bytes.begin() + size)));
             EXPECT_THROW((void)protocol::DeriveSessionKeys(1, request, response, protocol::Role::Initiator), std::invalid_argument);
             response.session_params.key_size = 15;
             EXPECT_THROW((void)protocol::DeriveSessionKeys(64, request, response, protocol::Role::Initiator), std::invalid_argument);

@@ -1,3 +1,4 @@
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QJsonDocument>
@@ -5,7 +6,6 @@
 #include <QLockFile>
 #include <QSaveFile>
 #include "client/history_journal.hpp"
-#include "crypto/sha256.hpp"
 
 namespace client {
     namespace {
@@ -76,10 +76,7 @@ namespace client {
         identity["session"] = QString::fromLatin1(entry.session.toHex());
         identity["transfer"] = QString::fromLatin1(entry.transfer.toHex());
         const auto bytes = QJsonDocument(identity).toJson(QJsonDocument::Compact);
-        crypto::Sha256Context hash;
-        hash.Update(std::as_bytes(std::span(bytes.constData(), static_cast<std::size_t>(bytes.size()))));
-        const auto digest = hash.Finalize();
-        const auto key = QByteArray(reinterpret_cast<const char*>(digest.data()), digest.size()).toHex();
+        const auto key = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex();
         const auto path = QDir(directory_).filePath(QString::fromLatin1(key) + ".json");
         QLockFile lock(path + ".lock");
         Check(lock.tryLock(5000));

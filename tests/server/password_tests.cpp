@@ -1,8 +1,8 @@
 #include <gtest/gtest.h>
+#include <QCryptographicHash>
 #include <algorithm>
 #include <stdexcept>
 #include <string_view>
-#include "crypto/sha256.hpp"
 #include "server/password.hpp"
 
 namespace {
@@ -131,9 +131,10 @@ TEST(UserPassword, VerifiesIndependentHashesAcrossBlockBoundaries) {
 TEST(UserPassword, RegistrationHashUsesSaltBeforePassword) {
     const std::string password("pass\0word", 9);
     const auto hash = server::HashPassword(password);
-    crypto::Sha256Context context;
-    context.Update(hash.salt);
-    context.Update(std::as_bytes(std::span(password.data(), password.size())));
-    EXPECT_EQ(hash.digest, context.Finalize());
+    QByteArray input(reinterpret_cast<const char*>(hash.salt.data()), static_cast<qsizetype>(hash.salt.size()));
+    input.append(password.data(), static_cast<qsizetype>(password.size()));
+    const auto expected = QCryptographicHash::hash(input, QCryptographicHash::Sha256);
+    const QByteArray actual(reinterpret_cast<const char*>(hash.digest.data()), static_cast<qsizetype>(hash.digest.size()));
+    EXPECT_EQ(actual, expected);
     EXPECT_TRUE(server::VerifyPassword(password, hash));
 }

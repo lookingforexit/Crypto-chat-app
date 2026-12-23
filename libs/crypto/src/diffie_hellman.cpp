@@ -1,5 +1,5 @@
+#include <QCryptographicHash>
 #include "crypto/diffie_hellman.hpp"
-#include "crypto/sha256.hpp"
 
 #include <stdexcept>
 #include <boost/multiprecision/cpp_int.hpp>
@@ -187,8 +187,15 @@ namespace crypto {
             throw std::invalid_argument("invalid algorithm");
         }
         const auto bytes = Encode(shared_secret);
-        const auto digest = Sha256(bytes);
+        const auto digest = QCryptographicHash::hash(
+            QByteArrayView(reinterpret_cast<const char*>(bytes.data()), static_cast<qsizetype>(bytes.size())),
+            QCryptographicHash::Sha256
+        );
+        if (digest.size() != 32) {
+            throw std::runtime_error("unable to calculate key hash");
+        }
+        const auto key = std::as_bytes(std::span(digest.constData(), key_size));
 
-        return {digest.begin(), digest.begin() + key_size};
+        return {key.begin(), key.end()};
     }
 }

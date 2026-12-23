@@ -1,3 +1,4 @@
+#include <QCryptographicHash>
 #include <QFile>
 #include <QStandardPaths>
 #include <QDir>
@@ -6,7 +7,6 @@
 #include <QVariant>
 #include "client/history_store.hpp"
 #include "client/history_journal.hpp"
-#include "crypto/sha256.hpp"
 
 namespace client {
     namespace {
@@ -73,10 +73,7 @@ namespace client {
             }
             const auto identity = (database.hostName() + '\n' + QString::number(database.port()) + '\n' +
                 database.databaseName() + '\n' + database.userName()).toUtf8();
-            crypto::Sha256Context hash;
-            hash.Update(std::as_bytes(std::span(identity.constData(), static_cast<std::size_t>(identity.size()))));
-            const auto digest = hash.Finalize();
-            const auto name = QByteArray(reinterpret_cast<const char*>(digest.data()), digest.size()).toHex();
+            const auto name = QCryptographicHash::hash(identity, QCryptographicHash::Sha256).toHex();
 
             return QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)).filePath("history-pending/" + QString::fromLatin1(name));
         }

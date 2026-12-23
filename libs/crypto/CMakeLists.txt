@@ -1,3 +1,5 @@
+find_package(Qt6 6.4 REQUIRED COMPONENTS Core)
+
 file(GLOB_RECURSE CRYPTO_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cc"
@@ -17,6 +19,7 @@ file(GLOB_RECURSE CRYPTO_HEADERS CONFIGURE_DEPENDS
 
 add_library(chat_crypto STATIC ${CRYPTO_SOURCES} ${CRYPTO_HEADERS})
 add_library(CryptoChat::Crypto ALIAS chat_crypto)
+target_link_libraries(chat_crypto PUBLIC Qt6::Core)
 
 target_include_directories(chat_crypto
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
