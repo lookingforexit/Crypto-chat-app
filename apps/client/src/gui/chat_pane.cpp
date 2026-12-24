@@ -291,6 +291,8 @@ namespace client {
             sent_->setValue(0);
             encrypted_->setValue(0);
             encrypted_->setFormat("Encrypting: %p%");
+            sent_->repaint();
+            encrypted_->repaint();
             Update();
         } catch (const std::exception& error) {
             status_->setText(QString::fromUtf8(error.what()));
@@ -331,8 +333,11 @@ namespace client {
             items_[event.id] = item;
         }
         if (event.state == TextState::Receiving && event.done == 0) {
+            received_->setValue(0);
             decrypted_->setValue(0);
             decrypted_->setFormat("Decrypting: %p%");
+            received_->repaint();
+            decrypted_->repaint();
         }
         if (event.state == TextState::Cancelled || event.state == TextState::Failed) {
             (event.outgoing ? encrypted_ : decrypted_)->setFormat(event.state == TextState::Cancelled ? "Cancelled: %p%" : "Failed: %p%");
